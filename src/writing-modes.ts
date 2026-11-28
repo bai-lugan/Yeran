@@ -5,6 +5,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 export interface WritingPreferences { focus: boolean; typewriter: boolean }
 const key = new PluginKey('yeranWritingModes')
 declare module '@tiptap/core' {
+  interface Storage { writingModes: WritingPreferences }
   interface Commands<ReturnType> {
     writingModes: { setWritingModes: (preferences: WritingPreferences) => ReturnType }
   }
@@ -39,10 +40,11 @@ export const WritingModes = Extension.create<Record<string, never>, WritingPrefe
       },
       view(view) {
         let frame = 0, dragging = false, destroyed = false, wasTypewriter = modes.typewriter
+        let restoringScroll = false
         let canvas: HTMLElement | null = null
         const center = () => {
           frame = 0
-          if (destroyed || !canvas || !modes.typewriter || dragging || view.composing || !view.hasFocus()) return
+          if (destroyed || restoringScroll || !canvas || !modes.typewriter || dragging || view.composing || !view.hasFocus()) return
           const selection = view.state.selection
           if (!(selection instanceof TextSelection) || !selection.empty) return
           const caret = view.coordsAtPos(selection.head), box = canvas.getBoundingClientRect()
@@ -50,7 +52,8 @@ export const WritingModes = Extension.create<Record<string, never>, WritingPrefe
           if (Math.abs(delta) > 2) canvas.scrollTop += delta
         }
         const schedule = () => { if (modes.typewriter && !frame) frame = requestAnimationFrame(center) }
-        const down = () => { dragging = true }
+        const down = () => { restoringScroll = false; dragging = true }
+        const restoreTab = () => { restoringScroll = true }
         const up = () => { if (dragging) { dragging = false; schedule() } }
         const resize = new ResizeObserver(() => {
           canvas?.style.setProperty('--writing-height', `${canvas.clientHeight}px`)
@@ -59,6 +62,7 @@ export const WritingModes = Extension.create<Record<string, never>, WritingPrefe
         const attach = () => { const parent = view.dom.closest<HTMLElement>('.canvas'); if (parent !== canvas) { resize.disconnect(); canvas = parent; if (canvas) { resize.observe(canvas); resize.observe(view.dom) } } }
         const initial = requestAnimationFrame(() => { attach(); schedule() })
         view.dom.addEventListener('pointerdown', down)
+        view.dom.addEventListener('yeran:restore-tab-scroll', restoreTab)
         window.addEventListener('pointerup', up)
         view.dom.addEventListener('compositionend', schedule)
         view.dom.addEventListener('focus', schedule)
@@ -66,11 +70,15 @@ export const WritingModes = Extension.create<Record<string, never>, WritingPrefe
           update(updated, previous) {
             attach()
             const changed = wasTypewriter !== modes.typewriter; wasTypewriter = modes.typewriter
-            if (changed || !updated.state.selection.eq(previous.selection) || !updated.state.doc.eq(previous.doc)) schedule()
+            if (changed || !updated.state.selection.eq(previous.selection) || !updated.state.doc.eq(previous.doc)) {
+              restoringScroll = false
+              schedule()
+            }
           },
           destroy() {
             destroyed = true; cancelAnimationFrame(frame); cancelAnimationFrame(initial); resize.disconnect()
             view.dom.removeEventListener('pointerdown', down)
+            view.dom.removeEventListener('yeran:restore-tab-scroll', restoreTab)
             window.removeEventListener('pointerup', up)
             view.dom.removeEventListener('compositionend', schedule)
             view.dom.removeEventListener('focus', schedule)

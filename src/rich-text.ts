@@ -6,7 +6,11 @@ function tokenizer(type: 'paragraph' | 'heading') {
   return { name: `yeranAligned${type}`, level: 'block' as const, start: (src: string) => src.indexOf('<!-- yeran:align='), tokenize(src: string, _tokens: unknown, lexer: { blockTokens: (src: string) => any[] }) {
     const comment = /^<!-- yeran:align=(left|center|right|justify) -->\s*\n/.exec(src)
     if (!comment) return
-    const body = src.slice(comment[0].length), first = lexer.blockTokens(body)[0]
+    const body = src.slice(comment[0].length)
+    // An alignment marker describes one paragraph or heading. Lexing the whole
+    // suffix re-enters this tokenizer for every later marker.
+    const nextBlock = /\r?\n(?:[ \t]*\r?\n|(?=<!-- yeran:align=))/.exec(body)
+    const first = lexer.blockTokens(nextBlock ? body.slice(0, nextBlock.index + nextBlock[0].length) : body)[0]
     if (first?.type !== type) return
     return { ...first, raw: comment[0] + first.raw, yeranAlign: comment[1] }
   } }

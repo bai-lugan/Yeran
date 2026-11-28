@@ -59,7 +59,7 @@ export const MixedPagination = Extension.create<MixedOptions>({
       view(view) {
         let frame = 0, destroyed = false, count = 1, active = false
         function update() {
-          if (destroyed || editor.isDestroyed) return
+          if (destroyed || editor.isDestroyed || !view.dom.isConnected) return
           const wanted = !options.continuous && Object.values(options.directions).some(direction => direction !== options.base)
           const config = { directions: { ...options.directions }, base: options.base, margin: options.margin, continuous: options.continuous }
           const root = view.dom
@@ -112,7 +112,7 @@ export const MixedPagination = Extension.create<MixedOptions>({
           }
           for (const block of root.querySelectorAll<HTMLElement>(':scope > .code-block,:scope > .math-block,:scope > details,:scope > blockquote,:scope > .callout,:scope > .document-toc,:scope > .footnote-definition,.manual-page-break')) {
             const sheet = at((block.getBoundingClientRect().top - base) / scale)
-            if(block.classList.contains('mermaid-block'))block.style.setProperty('--yeran-sheet-body-height',`${sheet.bodyBottom-sheet.bodyTop}px`)
+            if(block.matches('.mermaid-block,.html-figure-block'))block.style.setProperty('--yeran-sheet-body-height',`${sheet.bodyBottom-sheet.bodyTop}px`)
             const available=Math.floor(sheet.width-2*margin),desired=Number(block.dataset.blockWidth)||available,width=Math.min(available,desired)
             block.style.width = `${width}px`; block.style.marginLeft = block.matches('.manual-page-break') ? '0px' : `${sheet.left+margin+(block.dataset.blockAlign==='center'?(available-width)/2:block.dataset.blockAlign==='right'?available-width:0)}px`; block.dataset.mixedSized = ''
           }

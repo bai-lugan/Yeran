@@ -37,7 +37,6 @@ await test('each tab preserves content, selection, independent undo and scroll',
   assert.equal(await page.evaluate(()=>window.__yeran.editor.state.selection.from),selection)
   await page.locator('.paper-editor').focus();await page.keyboard.press('Control+z');assert.ok(!(await current()).includes('甲的修改'));await page.keyboard.insertText('需要保留的甲')
   await page.evaluate(id=>window.__yeran.activateTab(id),second);assert.ok((await current()).includes('乙的修改'))
-  const count=await page.getByRole('tab').count();await page.reload();await ready();assert.equal(await page.getByRole('tab').count(),count);assert.ok((await current()).includes('乙的修改'))
 })
 await test('close others is cancellable and never silently drops dirty tabs',async()=>{
   await page.getByRole('tab',{selected:true}).click({button:'right'});await page.getByRole('menuitem',{name:'关闭其他标签',exact:true}).click()
@@ -55,7 +54,7 @@ await test('multi-file open and Save All keep separate file handles',async()=>{
   })
   await page.getByRole('button',{name:'打开 Markdown',exact:true}).click();await page.getByRole('tab',{name:/two.md/}).waitFor()
   // Close the earlier scratch document so Save All only targets the two opened files.
-  await page.getByRole('tab',{name:/one.md/}).click({button:'right'});await page.getByRole('menuitem',{name:'保存当前标签',exact:true}).click()
+  await page.getByRole('tab',{name:/one.md/}).click({button:'right'});await page.getByRole('menuitem',{name:'保存此标签',exact:true}).click()
   const opened=await page.evaluate(()=>window.__yeran.tabs.value.filter(t=>t.path).map(t=>({id:t.id,path:t.path})))
   for(const tab of opened){await page.evaluate(id=>window.__yeran.activateTab(id),tab.id);await page.evaluate(()=>window.__yeran.editor.commands.focus('end'));await page.locator('.paper-editor').focus();await page.keyboard.insertText(`修改${tab.path}`)}
   // First save attempt cancels on the scratch file; no opened tab should close or lose edits.

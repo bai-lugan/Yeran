@@ -1,3 +1,4 @@
+import { randomId } from './id'
 import {ref} from 'vue'
 import{invoke}from'@tauri-apps/api/core'
 import{open}from'@tauri-apps/plugin-dialog'
@@ -36,7 +37,20 @@ const savedRoot=stored<unknown>('yeran.library-root.v1','');export const library
 const savedRecent=stored<unknown>('yeran.recent-files.v1',[]);export const recentFiles=ref<RecentFile[]>((Array.isArray(savedRecent)?savedRecent:[]).filter(f=>f&&typeof f.path==='string').slice(0,40))
 export const libraryIndex=ref<LibraryEntry[]>([]),indexLimited=ref(false)
 const directories=new Map<string,any>(),fileKeys=new Map<string,string>()
-function fileKey(path:string,handle:any){const key=fileKeys.get(path)||crypto.randomUUID();fileKeys.set(path,key);browserHandles.set(key,handle);return key}
+function fileKey(path:string,handle:any){const key=fileKeys.get(path)||randomId();fileKeys.set(path,key);browserHandles.set(key,handle);return key}
+export async function workspaceSavedPath(path:string,handleKey?:string){
+ const root=libraryRoot.value
+ if(native||!root||!handleKey)return path
+ const directory=directories.get(root),handle=browserHandles.get(handleKey)
+ if(!directory?.resolve||!handle)return path
+ try{
+  const relative=await directory.resolve(handle) as string[]|null
+  if(!relative?.length||libraryRoot.value!==root||directories.get(root)!==directory)return path
+  const resolved=[root,...relative].join('/')
+  fileKeys.set(resolved,handleKey)
+  return resolved
+ }catch{return path}
+}
 export function rememberFile(path:string,handleKey?:string){recentFiles.value=[{path,handleKey,opened:Date.now()},...recentFiles.value.filter(f=>native?f.path.toLowerCase()!==path.toLowerCase():f.path!==path)].slice(0,40);try{localStorage.setItem('yeran.recent-files.v1',JSON.stringify(recentFiles.value))}catch{}}
 export function forgetRecent(path:string){recentFiles.value=recentFiles.value.filter(f=>f.path!==path);try{localStorage.setItem('yeran.recent-files.v1',JSON.stringify(recentFiles.value))}catch{}}
 export async function chooseLibrary(){if(native){const result=await open({directory:true,multiple:false,title:'打开写作文件夹'});if(typeof result!=='string')return false;libraryRoot.value=result;localStorage.setItem('yeran.library-root.v1',result)}else{if(!('showDirectoryPicker'in window))throw Error('此浏览器不支持文件夹访问，请使用桌面版。');try{const handle=await(window as any).showDirectoryPicker();libraryRoot.value=handle.name;directories.clear();fileKeys.clear();directories.set(handle.name,handle)}catch(e){if((e as Error).name==='AbortError')return false;throw e}}libraryIndex.value=[];return true}

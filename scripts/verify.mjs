@@ -86,25 +86,17 @@ await test('Chinese composition does not replace the editable DOM', async () => 
   })
   assert.ok(result.same); assert.ok(result.text.includes('中文输入验收'))
 })
-await test('draft recovery and settings persist after reload', async () => {
+await test('settings persist without reopening unsaved documents', async () => {
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   await page.getByLabel('页边距', { exact: true }).selectOption('25')
   await page.getByLabel('字号', { exact: true }).selectOption('18')
-  await page.waitForFunction(() => { const session = JSON.parse(localStorage.getItem('yeran.session.v3') || '{}'); return session.tabs?.find(tab => tab.id === session.activeId)?.markdown.includes('中文输入验收') })
   const before = await page.evaluate(() => window.__yeran.getMarkdown())
   await page.reload(); await settle()
-  assert.equal(await page.evaluate(() => window.__yeran.getMarkdown()), before)
+  assert.notEqual(await page.evaluate(() => window.__yeran.getMarkdown()), before)
   assert.equal(await page.evaluate(() => window.__yeran.layout.value.margin), 25)
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   await page.getByRole('button', { name: '恢复默认排版' }).click()
   await page.getByRole('button', { name: '关闭页面设置' }).click()
-})
-await test('failed recovery storage is reported and content remains editable', async () => {
-  await page.evaluate(() => { window.__restoreStorage = Storage.prototype.setItem; Storage.prototype.setItem = () => { throw new DOMException('Quota exceeded','QuotaExceededError') }; window.__yeran.editor.commands.insertContent('恢复失败保留文字') })
-  await page.getByRole('alert').filter({ hasText: '恢复草稿保存失败' }).waitFor()
-  assert.ok((await page.evaluate(() => window.__yeran.getMarkdown())).includes('恢复失败保留文字'))
-  await page.evaluate(() => { Storage.prototype.setItem = window.__restoreStorage; window.__yeran.editor.commands.insertContent('继续编辑正常') })
-  await page.getByRole('button', { name: '关闭错误提示' }).click()
 })
 await test('file open/save through UI and save failure keeps changes', async () => {
   await page.evaluate(() => {

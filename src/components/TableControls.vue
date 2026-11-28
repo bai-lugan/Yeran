@@ -15,7 +15,8 @@ async function openContext(x:number,y:number,kind:'row'|'column'|'all'='all'){
 }
 function open(kind:'row'|'column'|'all',event:MouseEvent){if(menu.value?.kind===kind){menu.value=null;return}const r=(event.currentTarget as HTMLElement).getBoundingClientRect();void openContext(r.left,r.bottom+5,kind)}
 function run(action:string){
- menu.value=null;const chain=props.editor.chain().focus()
+ menu.value=null;props.editor.view.focus()
+ const chain=props.editor.chain()
  if(action==='headerColumn'){toggleFirstHeaderColumn(props.editor);return}
  if(action==='repeatHeader'){toggleRepeatTableHeader(props.editor);return}
  if(action==='duplicateRow'||action==='duplicateColumn'||action==='equalize'){tableAction(props.editor,action);return}

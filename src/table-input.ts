@@ -1,7 +1,7 @@
 import {Extension} from '@tiptap/core'
 import {Plugin,PluginKey,TextSelection} from '@tiptap/pm/state'
 import {Fragment,type Node as PMNode} from '@tiptap/pm/model'
-import {TableMap} from '@tiptap/pm/tables'
+import {cellAround, CellSelection, goToNextCell, TableMap} from '@tiptap/pm/tables'
 import {closeHistory} from '@tiptap/pm/history'
 
 function headerCells(paragraph:PMNode) {
@@ -35,6 +35,30 @@ export const TableInput=Extension.create({
   name:'tableInput',priority:10500,
   addProseMirrorPlugins(){const editor=this.editor;return[new Plugin({
     key:new PluginKey('yeranTableInput'),props:{handleKeyDown(view,event){
+      if(event.isComposing||view.composing||event.keyCode===229)return false
+      const {selection}=view.state
+      const anchor=selection instanceof CellSelection?selection.$anchorCell:cellAround(selection.$from)
+      if (anchor && !event.altKey) {
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'a' && !(selection instanceof CellSelection) && cellAround(selection.$to)?.pos === anchor.pos) {
+          if (selection.$from.parent.type.spec.code && selection.$from.sameParent(selection.$to)) return false
+          const cell = anchor.nodeAfter!
+          const doc = view.state.doc
+          const start = TextSelection.findFrom(doc.resolve(anchor.pos + 1), 1, true)
+          const end = TextSelection.findFrom(doc.resolve(anchor.pos + cell.nodeSize - 1), -1, true)
+          if (start && end && start.from <= end.to && start.from < anchor.pos + cell.nodeSize && end.to > anchor.pos) {
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, start.from, end.to)))
+          }
+          return true
+        }
+        if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey) {
+          if (!(selection instanceof CellSelection) && selection.$from.parent.type.spec.code) return false
+          const step = goToNextCell(event.shiftKey ? -1 : 1)
+          if (!step(view.state, view.dispatch) && !event.shiftKey && editor.commands.addRowAfter()) {
+            goToNextCell(1)(view.state, view.dispatch)
+          }
+          return true
+        }
+      }
       if(event.key!=='Enter'||event.shiftKey||event.ctrlKey||event.metaKey||event.altKey||event.isComposing||view.composing||editor.storage.plainTextMode.enabled||editor.isActive('table'))return false
       const {$from,empty}=view.state.selection
       if(!empty||$from.parent.type.name!=='paragraph'||$from.parentOffset!==$from.parent.content.size)return false

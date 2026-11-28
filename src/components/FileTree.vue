@@ -4,7 +4,7 @@ import { ChevronRight, FileArchive, FileText, Folder, FolderOpen, LoaderCircle }
 import { folderChildren, samePath, type LibraryEntry } from '../library'
 import { t } from '../i18n'
 import FileEntryInput from './FileEntryInput.vue'
-const props = defineProps<{ entries: LibraryEntry[]; activePath?: string | null; root: string; revision: number; creating?:{parent:string;directory:boolean}|null; pending?:boolean; creationError?:string;renaming?:{path:string;name:string}|null;renamePending?:boolean;renameError?:string }>()
+const props = defineProps<{ entries: LibraryEntry[]; activeId: string; activePath?: string | null; root: string; revision: number; creating?:{parent:string;directory:boolean}|null; pending?:boolean; creationError?:string;renaming?:{path:string;name:string}|null;renamePending?:boolean;renameError?:string }>()
 const emit = defineEmits<{ open: [LibraryEntry]; error: [unknown]; context:[{event:MouseEvent|KeyboardEvent;parent:string;entry?:LibraryEntry}]; create:[string]; cancel:[];rename:[LibraryEntry];renameSubmit:[string];renameCancel:[] }>()
 const tree = ref<HTMLElement>(), focused = ref('')
 const children = ref<Record<string, LibraryEntry[]>>({}), expanded = ref<Record<string, boolean>>({}), loading = ref<Record<string, boolean>>({})
@@ -82,8 +82,23 @@ async function reveal(target = props.activePath) {
 }
 function context(event:MouseEvent|KeyboardEvent,entry?:LibraryEntry){const row=entry?rows.value.find((row):row is EntryRow=>row.kind==='entry'&&samePath(row.entry.path,entry.path)):undefined;emit('context',{event,parent:entry?.directory?entry.path:row?.parent||props.root,entry})}
 async function expand(parent:string){revealId++;if(samePath(parent,props.root))return true;const row=rows.value.find((row):row is EntryRow=>row.kind==='entry'&&row.entry.directory&&samePath(row.entry.path,parent));if(!row||!await read(row.entry))return false;expanded.value[parent]=true;return true}
-watch(() => [props.root, props.revision], () => { generation++; children.value = {}; expanded.value = {}; loading.value = {}; focused.value = ''; void reveal() })
-watch(() => [props.activePath, props.entries], () => void reveal(), { immediate: true })
+watch(() => props.root, () => {
+  generation++; revealId++; children.value = {}; expanded.value = {}; loading.value = {}; focused.value = ''
+})
+watch(() => props.revision, async () => {
+  const current = ++generation
+  loading.value = {}
+  const paths = rows.value.flatMap(row => row.kind === 'entry' && expanded.value[row.entry.path] ? [row.entry.path] : [])
+  const results = await Promise.allSettled(paths.map(async path => [path, await folderChildren(path)] as const))
+  if (current !== generation) return
+  const refreshed = Object.fromEntries(Object.entries(children.value).filter(([path]) => expanded.value[path]))
+  paths.forEach(path => delete refreshed[path])
+  for (const result of results) if (result.status === 'fulfilled') refreshed[result.value[0]] = result.value[1]
+  children.value = refreshed
+  if (focused.value && !rows.value.some(row => row.kind === 'entry' && samePath(row.entry.path, focused.value))) focused.value = ''
+})
+watch(() => props.activeId, () => void reveal())
+watch(() => props.entries, (_entries, previous) => { if (!previous?.length) void reveal() }, { immediate: true })
 defineExpose({ reveal,expand,focusPath:focus })
 </script>
 <template>

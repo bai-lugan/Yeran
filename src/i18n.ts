@@ -7,6 +7,8 @@ try { stored = localStorage.getItem(KEY) } catch {}
 export const locale = ref<Locale>(stored === 'en' || stored === 'zh-TW' ? stored : 'zh-CN')
 watch(locale, value => { document.documentElement.lang = value; try { localStorage.setItem(KEY, value) } catch {} }, { immediate: true })
 const english: Record<string,string> = {
+ '手动恢复旧草稿':'Recover old drafts','已添加旧草稿标签':'Recovered drafts added as tabs','没有可恢复的旧草稿':'No old drafts to recover','读取旧草稿超时。':'Reading old drafts timed out.','请先应用或取消源码修改。':'Apply or cancel your source changes first.',
+ '正在打开文稿…':'Opening document…','读取文稿超时，请确认文件可用后重试。':'Opening the document timed out. Check that the file is available and try again.','还有本地图片未加载，请稍后重试打印或导出。':'Some local images are still loading. Please retry printing or exporting shortly.',
  '表情符号':'Emoji','表情候选':'Emoji suggestions','↑ ↓ 选择 · Enter / Tab 插入':'↑ ↓ Select · Enter / Tab insert','正在加载表情…':'Loading emoji…','表情词库加载失败':'Could not load emoji data','没有匹配的表情':'No matching emoji',
  '外观主题':'Appearance','跟随系统（默认）':'System (default)','浅色':'Light','深色':'Dark',
  '重命名':'Rename','已重命名':'Renamed','新的文件名称':'New file name','Enter 重命名 · Esc 取消':'Enter to rename · Esc to cancel','新建未命名文件':'New untitled file','新建文件 · Ctrl+N':'New file · Ctrl+N','名称不能为空或以空格、点结尾。':'The name cannot be empty or end with a space or period.','更改文稿格式请使用另存为。':'Use Save As to change the document format.','磁盘重命名请使用桌面版。':'Use the desktop app to rename files on disk.','文件已在外部修改，请重新加载后再重命名。':'The file changed externally. Reload it before renaming.','正在处理文稿，请稍后重试。':'A document operation is in progress. Try again shortly.','文稿已关闭。':'The document has been closed.','目标文件已在其他标签页打开，请选择不同的名称。':'The target is open in another tab. Choose a different name.','不支持重命名符号链接。':'Renaming symbolic links is not supported.','请选择文稿文件。':'Select a document file.',
@@ -86,7 +88,7 @@ Object.assign(english, {
   "按 Esc 继续输入": "Press Esc to keep typing",
   "↑ ↓ 选择 · Enter 插入": "↑ ↓ choose · Enter insert",
   "打印预览未能加载，请重试。": "Could not load print preview. Try again.",
-  "右键标签可另存为、关闭其他或关闭全部。正文保存为 Markdown。恢复草稿保存在本机，不能替代文件备份。图片可粘贴，或从工具栏插入。": "Right-click a tab to save as or close other tabs. Documents are saved as Markdown. Local recovery drafts supplement file backups. Paste images or use the toolbar."
+  "右键标签可另存为、关闭其他或关闭全部。正文保存为 Markdown。新文稿先保存到文件，之后可自动保存。图片可粘贴，或从工具栏插入。": "Right-click a tab to save as or close other tabs. Save a new document as Markdown to enable automatic saving. Paste images or use the toolbar."
 })
 Object.assign(english, {
   "默认": "Default",
@@ -156,7 +158,7 @@ Object.assign(english, {
 Object.assign(english,{"保存图片：Markdown 配图片文件夹，或 TextPack 单文件":"Save images: Markdown with an assets folder, or a single TextPack file","保存文稿":"Save document"})
 Object.assign(english, {
   "自动保存到文件": "Auto save to file",
-  "首次手动保存后，停止输入约 2 秒自动保存。": "After the first manual save, save files about 2 seconds after typing stops.",
+  "已有文件路径的文稿，停止输入约 2 秒后自动保存。": "Existing files are saved about 2 seconds after typing stops.",
   "正在自动保存…": "Auto saving…",
   "已自动保存": "Auto saved",
   "自动保存已暂停，修改仍保留。请手动保存或重新加载。": "Auto save paused; edits are retained. Save manually or reload.",
@@ -177,6 +179,7 @@ Object.assign(english, {
 })
 const charMap = new Map(Object.entries(traditionalMap))
 Object.assign(english,{
+  'HTML 图表':'HTML figure','用 HTML 和 CSS 排版图表':'Lay out figures with HTML and CSS','输入 HTML 和 CSS 以生成图表':'Enter HTML and CSS to draw a figure','无法预览，请检查 HTML 源码':'Check the HTML source to preview this figure',
   'Mermaid 图表':'Mermaid diagram','用代码绘制流程图与时序图':'Draw flowcharts and sequence diagrams with code',
   '编辑图表':'Edit diagram','查看图表':'View diagram','点击编辑图表':'Click to edit diagram',
   '输入 Mermaid 代码以生成图表':'Enter Mermaid code to draw a diagram',
@@ -191,12 +194,22 @@ Object.assign(english,{
   '整表居中':'Center all table cells','整表左对齐':'Align all table cells left','整表右对齐':'Align all table cells right','已复制到剪贴板':'Copied to clipboard'
 })
 Object.assign(english,{'图片靠左':'Align image left','图片靠右':'Align image right','图表靠左':'Align diagram left','图表靠右':'Align diagram right','表格整体靠左':'Align table block left','表格整体靠右':'Align table block right','代码块靠左':'Align code block left','代码块靠右':'Align code block right','表格设置':'Table settings','均分列宽':'Distribute columns evenly','编辑菜单':'Edit menu','剪切':'Cut','粘贴':'Paste','粘贴为纯文本':'Paste as plain text','全选':'Select all','无法访问剪贴板，请使用 Ctrl+V 粘贴。':'Clipboard access failed. Use Ctrl+V to paste.'})
+Object.assign(english, {
+  '排版预设': 'Layout preset', '标准': 'Standard', '紧凑': 'Compact', '自定义': 'Custom', '段间距': 'Paragraph spacing',
+  '在此文件夹新建文件': 'New file in this folder', '在此文件夹新建子文件夹': 'New subfolder here',
+  '排版同时用于编辑和打印。右下角缩放只调整显示大小。': 'Page layout applies to editing and printing. Zoom only changes the on-screen size.',
+  '保存此标签': 'Save this tab', '打开的文稿列表': 'Open document list', '搜索已打开的文稿…': 'Search open documents…',
+  '当前为分页模式，点击切换到连续模式': 'Paged view. Switch to continuous view.',
+  '当前为连续模式，点击切换到分页模式': 'Continuous view. Switch to paged view.',
+  '向下滚动查看更多设置': 'Scroll for more settings',
+})
 function hant(value: string) { return value.replace(/文件历史/g,'檔案歷程').replace(/文件/g,'檔案').replace(/保存/g,'儲存').replace(/源码/g,'原始碼').replace(/界面/g,'介面').replace(/鼠标/g,'滑鼠').replace(/撤销/g,'復原').replace(/替换/g,'取代').replace(/打印/g,'列印').replace(/导出/g,'匯出').replace(/查找/g,'尋找').replace(/链接/g,'連結').split('').map(char=>charMap.get(char)||char).join('') }
 export function t(value: unknown): string {
   const text = String(value ?? '')
   if (locale.value === 'zh-CN') return text
   const raw = text.trim(), prefix = text.slice(0,text.indexOf(raw)), suffix = text.slice(text.indexOf(raw)+raw.length)
   const dynamic: [RegExp,(match: RegExpMatchArray) => string][] = [
+    [/^正在保存第 (\d+) \/ (\d+) 份$/,m=>`Saving ${m[1]} of ${m[2]}`],
     [/^已保存全部 (\d+) 份文稿$/,m=>`Saved all ${m[1]} documents`], [/^已保存 (\d+) 份；剩余文稿仍保留在标签页中$/,m=>`Saved ${m[1]}; remaining documents retained in tabs`],
     [/^已替换 (\d+) 处$/,m=>`Replaced ${m[1]} match(es)`], [/^已打开 (\d+) 份文稿$/,m=>`Opened ${m[1]} documents`],
     [/^第 (\d+) 页，共 (\d+) 页$/,m=>`Page ${m[1]} of ${m[2]}`], [/^第 (\d+) 页 \/ 共 (\d+) 页$/,m=>`Page ${m[1]} of ${m[2]}`], [/^第 (\d+) 行 · 第 (\d+) 列$/,m=>`Row ${m[1]} · Column ${m[2]}`],

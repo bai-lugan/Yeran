@@ -40,48 +40,86 @@ export const ManualPageBreak = Node.create({
   parseMarkdown: () => ({ type: 'pageBreak' }), renderMarkdown: () => '<!-- pagebreak -->',
 })
 
-interface Repeat { pos: number; header: PMNode; headerPos: number }
-const repeatKey = new PluginKey<{ signature: string; decorations: DecorationSet }>('yeranRepeatedHeaders')
+interface Repeat { pos: number; header: PMNode }
+interface RepeatUpdate { remove: Decoration[]; add: Repeat[] }
+const repeatKey = new PluginKey<DecorationSet>('yeranRepeatedHeaders')
 export const PaginationFeatures = Extension.create<{ repeatTableHeaders: boolean }>({
   name: 'paginationFeatures',
   addOptions: () => ({ repeatTableHeaders: true }),
   addStorage() { return { repeatTableHeaders: this.options.repeatTableHeaders } },
   addProseMirrorPlugins() {
     const editor = this.editor, options = this.storage
-    function decorations(doc: PMNode, rows: Repeat[]) {
-      return DecorationSet.create(doc, rows.map(item => Decoration.widget(item.pos, () => {
-        const widget = document.createElement('th'); widget.className = 'repeat-header-widget'; widget.colSpan = item.header.childCount; widget.contentEditable = 'false'; widget.setAttribute('aria-hidden', 'true'); widget.title = '重复表头，点击编辑原表头'
-        const grid = document.createElement('div'); grid.className = 'repeat-header-grid'; const serializer = DOMSerializer.fromSchema(editor.schema)
-        let cellPos = item.headerPos + 1
-        item.header.forEach((cell, _offset, index) => {
+    const serializer = DOMSerializer.fromSchema(editor.schema)
+    function decoration({pos, header}: Repeat) {
+      return Decoration.widget(pos, (_view, getPos) => {
+        const widget = document.createElement('th'); widget.className = 'repeat-header-widget'; widget.colSpan = header.childCount; widget.contentEditable = 'false'; widget.setAttribute('aria-hidden', 'true'); widget.title = '重复表头，点击编辑原表头'
+        const grid = document.createElement('div'); grid.className = 'repeat-header-grid'
+        header.forEach((cell, _offset, index) => {
           const div = document.createElement('div'); div.className = 'repeat-header-cell'; div.style.textAlign = cell.attrs.align || 'left'; div.style.gridColumn = `span ${cell.attrs.colspan || 1}`; div.append(serializer.serializeFragment(cell.content))
-          const original = cellPos + 2; cellPos += cell.nodeSize
-          div.addEventListener('mousedown', event => { event.preventDefault(); editor.chain().focus().setTextSelection(original).scrollIntoView().run() }); div.dataset.column = String(index); grid.append(div)
+          div.addEventListener('mousedown', event => {
+            event.preventDefault()
+            const at = getPos()
+            if (at === undefined) return
+            const $row = editor.state.doc.resolve(at)
+            for (let depth = $row.depth - 1; depth > 0; depth--) {
+              const table = $row.node(depth)
+              if (table.type.name !== 'table') continue
+              const original = table.firstChild
+              if (!original || index >= original.childCount) return
+              let offset = 0
+              for (let column = 0; column < index; column++) offset += original.child(column).nodeSize
+              editor.chain().focus().setTextSelection($row.start(depth) + offset + 3).scrollIntoView().run()
+              break
+            }
+          })
+          div.dataset.column = String(index); grid.append(div)
         })
         widget.append(grid); return widget
-      }, { key: `${item.pos}/${JSON.stringify(item.header.toJSON())}`, stopEvent: () => true, ignoreSelection: true })))
+      }, { header, stopEvent: () => true, ignoreSelection: true })
     }
     return [new Plugin({
       key: repeatKey,
       state: {
-        init: () => ({ signature: '', decorations: DecorationSet.empty }),
+        init: () => DecorationSet.empty,
         apply(tr, previous) {
-          const rows: Repeat[] | undefined = tr.getMeta(repeatKey)
-          if (rows) return { signature: rows.map(row => `${row.pos}/${JSON.stringify(row.header.toJSON())}`).join('|'), decorations: decorations(tr.doc, rows) }
-          return { ...previous, decorations: previous.decorations.map(tr.mapping, tr.doc) }
+          const changes: RepeatUpdate | undefined = tr.getMeta(repeatKey)
+          const mapped = tr.docChanged ? previous.map(tr.mapping, tr.doc) : previous
+          if (!changes) return mapped
+          return mapped.remove(changes.remove).add(tr.doc, changes.add.map(decoration))
         },
       },
-      props: { decorations: state => repeatKey.getState(state)?.decorations },
+      props: { decorations: state => repeatKey.getState(state) },
       view(view) {
-        let frame = 0, destroyed = false
+        let frame = 0, destroyed = false, observeBlocks = true
+        const observed = new Set<Element>()
+        function syncRepeats(repeats: Repeat[]) {
+          const current = new Map(repeatKey.getState(view.state)?.find().map(widget => [widget.from, widget]))
+          const add: Repeat[] = []
+          for (const repeat of repeats) {
+            if (current.get(repeat.pos)?.spec.header.eq(repeat.header)) current.delete(repeat.pos)
+            else add.push(repeat)
+          }
+          if (current.size || add.length) {
+            const changes: RepeatUpdate = { remove: [...current.values()], add }
+            view.dispatch(view.state.tr.setMeta(repeatKey, changes).setMeta('addToHistory', false))
+          }
+        }
         function update() {
-          if (destroyed) return
-          const root = view.dom, scale = root.getBoundingClientRect().width / root.offsetWidth || 1, base = root.getBoundingClientRect().top
+          frame = 0
+          if (destroyed || !view.dom.isConnected) return
+          const root = view.dom
+          if (observeBlocks) {
+            observeBlocks = false
+            const blocks = new Set<Element>(root.querySelectorAll('.math-block,img,details,.code-block,.paged-table,.manual-page-break'))
+            for (const block of observed) if (!blocks.has(block)) { observer.unobserve(block); observed.delete(block) }
+            for (const block of blocks) if (!observed.has(block)) { observer.observe(block); observed.add(block) }
+          }
           if(root.classList.contains('continuous-doc')) {
             root.querySelectorAll<HTMLElement>('.manual-page-break').forEach(el=>el.style.height='22px')
-            if(repeatKey.getState(view.state)?.signature)view.dispatch(view.state.tr.setMeta(repeatKey,[]).setMeta('addToHistory',false))
+            syncRepeats([])
             return
           }
+          const paper = root.getBoundingClientRect(), scale = paper.width / root.offsetWidth || 1, base = paper.top
           const footers = [...root.querySelectorAll<HTMLElement>('.rm-page-break .rm-page-footer,.mixed-footer')].map(el => (el.getBoundingClientRect().top - base) / scale)
           view.state.doc.descendants((node, pos) => {
             if (node.type.name !== 'pageBreak') return
@@ -96,7 +134,16 @@ export const PaginationFeatures = Extension.create<{ repeatTableHeaders: boolean
             dom.style.height = `${height}px`
           })
           const slices = getPageSlices(root), repeats: Repeat[] = []
-          const pageAt = (top: number) => Math.max(0, slices.findIndex(slice => top < slice.top + slice.height - 1))
+          const pageAt = (top: number) => {
+            let low = 0, high = slices.length - 1
+            while (low < high) {
+              const middle = (low + high) >>> 1, slice = slices[middle]!
+              if (top < slice.top + slice.height - 1) high = middle
+              else low = middle + 1
+            }
+            return low
+          }
+          const pageHeight = parseFloat(getComputedStyle(root).getPropertyValue('--rm-page-height')) || 1123
           view.state.doc.descendants((table, pos) => {
             if (table.type.name !== 'table') return
             if(!(table.attrs.repeatHeader??options.repeatTableHeaders))return false
@@ -105,22 +152,40 @@ export const PaginationFeatures = Extension.create<{ repeatTableHeaders: boolean
             const wrapper = view.nodeDOM(pos) as HTMLElement | null
             const rows = wrapper?.querySelectorAll<HTMLElement>('.table-plus > tr')
             if (!rows?.length || rows.length !== table.childCount) return false
-            const pageHeight = parseFloat(getComputedStyle(root).getPropertyValue('--rm-page-height')) || 1123
             if (rows[0]!.getBoundingClientRect().height / scale > pageHeight / 3) return false
-            let previousPage = pageAt((rows[0]!.getBoundingClientRect().top - base) / scale), rowPos = pos + 1
-            table.forEach((row, _offset, index) => {
-              const page = pageAt((rows[index]!.getBoundingClientRect().top - base) / scale)
-              if (index && page > previousPage) repeats.push({ pos: rowPos + 1, header, headerPos: pos + 1 })
-              previousPage = page; rowPos += row.nodeSize
-            })
+            const rowPage = (index: number) => pageAt((rows[index]!.getBoundingClientRect().top - base) / scale)
+            const last = rows.length - 1, end = rowPage(last)
+            let first = 0, page = rowPage(first)
+            if (page === end) return false
+            const positions: number[] = []
+            table.forEach((_row, offset) => positions.push(pos + offset + 2))
+            // Rows run in document order, so locate just the first row of each new page.
+            while (first < last && page < end) {
+              let low = first + 1, high = last
+              while (low < high) {
+                const middle = (low + high) >>> 1
+                if (rowPage(middle) > page) high = middle
+                else low = middle + 1
+              }
+              const nextPage = rowPage(low)
+              if (nextPage <= page) break
+              repeats.push({pos: positions[low]!, header})
+              first = low; page = nextPage
+            }
             return false
           })
-          const signature = repeats.map(row => `${row.pos}/${JSON.stringify(row.header.toJSON())}`).join('|')
-          if (signature !== repeatKey.getState(view.state)?.signature) view.dispatch(view.state.tr.setMeta(repeatKey, repeats).setMeta('addToHistory', false))
+          syncRepeats(repeats)
         }
-        function schedule() { view.dom.querySelectorAll('.math-block,img,details,.code-block,.paged-table,.manual-page-break').forEach(el=>observer.observe(el)); cancelAnimationFrame(frame); frame = requestAnimationFrame(update) }
+        function schedule() { if (!frame) frame = requestAnimationFrame(update) }
         const observer = new ResizeObserver(schedule); observer.observe(view.dom); schedule()
-        return { update: schedule, destroy() { destroyed = true; observer.disconnect(); cancelAnimationFrame(frame) } }
+        return {
+          update(current, previous) {
+            const changed = current.state.doc !== previous.doc
+            observeBlocks ||= changed
+            if (changed || current.state.selection.eq(previous.selection)) schedule()
+          },
+          destroy() { destroyed = true; observer.disconnect(); cancelAnimationFrame(frame) },
+        }
       },
     })]
   },

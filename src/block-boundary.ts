@@ -1,3 +1,4 @@
+import { isHtmlFigure } from './html-figure'
 import {Extension} from '@tiptap/core'
 import {Plugin,PluginKey,NodeSelection,TextSelection} from '@tiptap/pm/state'
 
@@ -12,7 +13,7 @@ export const BlockBoundary=Extension.create({
    const $from=selection.$from,depth=$from.depth-1,index=$from.index(depth)
    if(!index)return false
    const previous=$from.node(depth).child(index-1)
-   if(previous.type.name!=='codeBlock'||String(previous.attrs.language).toLowerCase()!=='mermaid')return false
+   if(previous.type.name!=='codeBlock'||(!isHtmlFigure(previous.attrs.language)&&String(previous.attrs.language).toLowerCase()!=='mermaid'))return false
    protectedPos=$from.before()-previous.nodeSize
    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(doc,protectedPos)));editor.view.focus();return true
   }

@@ -72,6 +72,40 @@ await test('repeated headers are rendered on later pages without changing Markdo
   const original=await md()
   const html=await page.evaluate(()=>window.__yeran.createPrintHtml());const print=await context.newPage();await print.setContent(html);await print.evaluate(()=>document.fonts.ready);await print.screenshot({path:out+'/repeat-headers.png'});assert.equal(await md(),original);await print.pdf({path:out+'/repeated-headers.pdf',printBackground:true,preferCSSPageSize:true});await print.close();await writeFile(out+'/repeated-headers.html',html)
 })
+await test('body typing keeps repeated headers and their links, and scrolling skips offscreen table rows', async () => {
+  const makeTable = label => `| ${label} ID | ${label} 名称 |\n| --- | --- |\n` + Array.from({ length: 55 }, () => '| 123 | 数据 |').join('\n')
+  await reset(makeTable('First') + '\n\n' + makeTable('Last'))
+  const tables = page.locator('.paper-editor .paged-table')
+  const repeats = page.locator('.paper-editor .repeat-header-widget')
+  await tables.last().locator('.repeat-header-widget').first().waitFor({ state: 'attached' })
+  const settle = () => page.evaluate(async () => { for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame) })
+  await tables.first().locator('td').first().click()
+  await page.keyboard.press('End')
+  await settle()
+  await repeats.evaluateAll(nodes => { window.previousHeaders = nodes })
+  for (const key of ['1', 'Backspace', '1']) {
+    await page.keyboard.press(key)
+    await settle()
+    assert.ok(await repeats.evaluateAll(nodes => nodes.length === window.previousHeaders.length && nodes.every((node, i) => node === window.previousHeaders[i])))
+  }
+  await page.locator('.canvas').evaluate(async canvas => {
+    const lastTable = canvas.querySelectorAll('.paged-table')[1], previous = Element.prototype.getBoundingClientRect
+    window.offscreenRowsMeasured = 0
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.tagName === 'TR' && lastTable.contains(this)) window.offscreenRowsMeasured++
+      return previous.call(this)
+    }
+    try {
+      for (let i = 0; i < 8; i++) { canvas.scrollTop += 32; await new Promise(requestAnimationFrame) }
+    } finally { Element.prototype.getBoundingClientRect = previous }
+  })
+  assert.equal(await page.evaluate(() => window.offscreenRowsMeasured), 0)
+  await tables.last().locator('.repeat-header-widget .repeat-header-cell').nth(1).click()
+  assert.equal(await page.evaluate(() => window.__yeran.editor.state.selection.$from.parent.textContent), 'Last 名称')
+  await page.keyboard.insertText('新')
+  await settle()
+  assert.ok((await tables.last().locator('.repeat-header-widget').allTextContents()).every(text => text.includes('新Last 名称')))
+})
 await test('code, equations, quotes, toggles and text formatting roundtrip and export',async()=>{
   const source='# 基础块\n\n> 引用里的文字。\n\n```python\nprint("hello")\n```\n\n$$\n\\frac{1}{2} + \\sum_{i=1}^{n} i\n$$\n\n<details>\n<summary>可以折叠的内容</summary>\n\n折叠中的正文。\n\n</details>\n\n- [ ] 待办事项\n\n普通段落。'
   await reset(source);assert.equal(await page.locator('blockquote').count(),1);assert.equal(await page.locator('.code-block').count(),1);await page.locator('.katex').waitFor();assert.equal(await page.locator('details').count(),1)
@@ -108,7 +142,7 @@ await test('history checkpoint failure refuses file overwrite and keeps the dirt
 })
 await test('Simplified/Traditional/English switch only interface text and persist',async()=>{
   const content=await md();await page.getByLabel('界面语言',{exact:true}).selectOption('en');await page.getByRole('button',{name:'Print',exact:true}).waitFor();assert.equal(await md(),content);await page.getByRole('button',{name:'Page settings',exact:true}).click();await page.getByLabel('Orientation',{exact:true}).waitFor();await page.getByRole('button',{name:'Close page settings',exact:true}).click();await page.screenshot({path:out+'/english.png'})
-  await page.getByLabel('Interface language',{exact:true}).selectOption('zh-TW');await page.getByRole('button',{name:'列印',exact:true}).waitFor();await page.reload();await ready();assert.equal(await page.locator('.language-select').inputValue(),'zh-TW');assert.equal(await md(),content)
+  await page.getByLabel('Interface language',{exact:true}).selectOption('zh-TW');await page.getByRole('button',{name:'列印',exact:true}).waitFor();await page.reload();await ready();assert.equal(await page.locator('.language-select').inputValue(),'zh-TW');assert.notEqual(await md(),content)
   await page.locator('.language-select').selectOption('zh-CN');await page.setViewportSize({width:960,height:800});await page.screenshot({path:out+'/compact-960.png'});assert.ok((await page.locator('.toolbar').boundingBox()).height<50)
 })
 assert.deepEqual(errors,[]);await writeFile(out+'/verification.json',JSON.stringify({passed:results.length,results,errors},null,2));console.log(JSON.stringify({passed:results.length,errors}))

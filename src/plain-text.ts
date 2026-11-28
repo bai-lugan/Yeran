@@ -1,14 +1,10 @@
+import type { TextEncoding } from './text-format'
+export { editingMode, listedTextFile, textEncoding, TEXT_EXTENSIONS, type EditingMode, type TextEncoding } from './text-format'
 import { Node, Extension, type Editor, type JSONContent } from '@tiptap/core'
 import { Plugin, TextSelection } from '@tiptap/pm/state'
 import { Mapping, ReplaceStep } from '@tiptap/pm/transform'
 import type { Node as PMNode } from '@tiptap/pm/model'
 
-export type EditingMode='markdown'|'text'
-export type TextEncoding='utf8'|'utf16le'|'utf16be'
-export const TEXT_EXTENSIONS=['txt','text','log','csv','tsv','json','jsonc','jsonl','yaml','yml','xml','html','htm','css','scss','less','js','jsx','mjs','cjs','ts','tsx','py','pyw','bat','cmd','ps1','psm1','psd1','sh','bash','zsh','ksh','fish','ini','cfg','conf','config','toml','properties','env','gitignore','gitattributes','editorconfig','rst','tex','sql','c','h','cpp','hpp','cs','go','rs','java','rb','php','swift','kt','kts','vue','svelte']
-export function editingMode(path?:string|null):EditingMode{return !path||/\.(md|markdown|textpack|tetpack|textbundle)[\\/]?$/i.test(path)?'markdown':'text'}
-export function listedTextFile(name:string){return !name.replace(/^\./,'').includes('.')||TEXT_EXTENSIONS.includes(name.split('.').pop()!.toLowerCase())||/^\.env(?:\.|$)/i.test(name)}
-export function textEncoding(value:unknown):TextEncoding{return value==='utf16le'||value==='utf16be'?value:'utf8'}
 export function decodeText(bytes:Uint8Array):{content:string;textEncoding:TextEncoding}{
  if(bytes.byteLength>20*1024*1024)throw Error('支持 20 MB 以内的文本文件。')
  const encoding:TextEncoding=bytes[0]===255&&bytes[1]===254?'utf16le':bytes[0]===254&&bytes[1]===255?'utf16be':'utf8'

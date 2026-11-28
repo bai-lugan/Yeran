@@ -5,12 +5,30 @@ mod assets;
 mod library;
 mod text_io;
 mod rename;
+mod local_paths;
 use tauri::{Manager,Emitter};
+use std::collections::VecDeque;
 use std::sync::Mutex;
-struct PendingFiles(Mutex<Vec<String>>);
-fn launch_paths(args:impl Iterator<Item=String>,cwd:&Path)->Vec<String>{args.filter_map(|arg|{let p=PathBuf::from(arg);let p=if p.is_absolute(){p}else{cwd.join(p)};if p.is_file()||p.is_dir()&&p.extension().is_some_and(|e|e.eq_ignore_ascii_case("textbundle")){Some(p.to_string_lossy().into_owned())}else{None}}).collect()}
+struct PendingFiles(Mutex<VecDeque<PathBuf>>);
+
+fn launch_paths(args: impl Iterator<Item = String>, cwd: &Path) -> VecDeque<PathBuf> {
+    args.filter(|arg| !arg.is_empty()).map(|arg| cwd.join(arg)).collect()
+}
+
+fn is_launch_document(path: &Path) -> bool {
+    path.is_file() || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("textbundle")) && path.is_dir()
+}
+
 #[tauri::command]
-fn take_open_file(pending:tauri::State<PendingFiles>)->Option<String>{let mut files=pending.0.lock().ok()?;if files.is_empty(){None}else{Some(files.remove(0))}}
+async fn take_open_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pending = app.state::<PendingFiles>();
+        loop {
+            let file = pending.0.lock().ok()?.pop_front()?;
+            if is_launch_document(&file) { return Some(file.to_string_lossy().into_owned()); }
+        }
+    }).await.map_err(|error| error.to_string())
+}
 use std::{fs, path::{Path, PathBuf}, process::Command, time::{Duration, Instant, UNIX_EPOCH}};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -26,17 +44,30 @@ struct HistoryEntry { id: String, created: String, reason: String, characters: u
 fn history_dir(app: &tauri::AppHandle, key: &str) -> Result<PathBuf, String> {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in key.replace('\\', "/").to_lowercase().as_bytes() { hash ^= *byte as u64; hash = hash.wrapping_mul(0x100000001b3); }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("history-v1").join(format!("{hash:016x}"));
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建历史目录：{e}"))?;
+    let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+    local_paths::real_directory(&app_dir)?;
+    let root = app_dir.join("history-v1");
+    let dir = root.join(format!("{hash:016x}"));
+    for folder in [&root, &dir] {
+        if !local_paths::entry_exists(folder)? { fs::create_dir_all(folder).map_err(|e| e.to_string())?; }
+        local_paths::real_directory(folder)?;
+    }
     Ok(dir)
 }
 fn history_entries(dir: &Path) -> Vec<HistoryEntry> {
     let mut entries: Vec<HistoryEntry> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
-        if entry.path().extension().and_then(|s| s.to_str()) != Some("json") { return None }
-        fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        let path = entry.path();
+        let id = path.file_stem()?.to_str()?;
+        if path.extension().and_then(|s| s.to_str()) != Some("json") || !valid_history_id(id)
+            || local_paths::direct_file(&path).ok()?.len() > 64 * 1024
+            || local_paths::direct_file(&dir.join(format!("{id}.md"))).is_err() { return None }
+        let record: HistoryEntry = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        (record.id == id).then_some(record)
     }).collect();
     entries.sort_by(|a,b| b.id.cmp(&a.id)); entries
 }
+fn valid_history_id(id: &str) -> bool { !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()) }
 fn snapshot(app: &tauri::AppHandle, key: &str, content: &str, reason: &str) -> Result<(), String> {
     let dir = history_dir(app, key)?;
     let entries = history_entries(&dir);
@@ -48,9 +79,11 @@ fn snapshot(app: &tauri::AppHandle, key: &str, content: &str, reason: &str) -> R
     let data = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
     fs::write(data.path(), content).map_err(|e| e.to_string())?;
     data.as_file().sync_all().map_err(|e| e.to_string())?;
-    data.persist(dir.join(format!("{}.md", entry.id))).map_err(|e| e.to_string())?;
+    data.persist_noclobber(dir.join(format!("{}.md", entry.id))).map_err(|e| e.to_string())?;
     let meta = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
-    fs::write(dir.join(format!("{}.json", entry.id)), meta).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("{}.json", entry.id)))
+        .and_then(|mut file| file.write_all(&meta)).map_err(|e| e.to_string())?;
     let mut bytes = content.len() as u64;
     for (index, old) in entries.iter().enumerate() {
         let file = dir.join(format!("{}.md", old.id)); bytes += fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
@@ -68,38 +101,53 @@ async fn list_history(app: tauri::AppHandle, key: String) -> Result<Vec<HistoryE
 }
 #[tauri::command]
 async fn read_history(app: tauri::AppHandle, key: String, id: String) -> Result<String, String> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err("历史版本编号无效".into()) }
-    tauri::async_runtime::spawn_blocking(move || fs::read_to_string(history_dir(&app, &key)?.join(format!("{id}.md"))).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())?
+    if !valid_history_id(&id) { return Err("历史版本编号无效".into()) }
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = history_dir(&app, &key)?.join(format!("{id}.md"));
+        local_paths::direct_file(&file)?;
+        fs::read_to_string(file).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 #[derive(Serialize)]
 struct DocumentStatus { modified: Option<String>, missing: bool }
 #[tauri::command]
-fn document_status(path: String) -> Result<DocumentStatus, String> {
+async fn document_status(path: String) -> Result<DocumentStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
     let target = PathBuf::from(path);
-    if !target.exists() { return Ok(DocumentStatus { modified: None, missing: true }) }
-    Ok(DocumentStatus { modified: Some(if target.is_dir() { packages::directory_stamp(&target)? } else { stamp(&target)? }), missing: false })
+    let metadata = match fs::metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(DocumentStatus { modified: None, missing: true }),
+        Err(error) => return Err(error.to_string()),
+    };
+    let modified = if metadata.is_dir() { packages::directory_stamp(&target)? } else { modified_stamp(&metadata)? };
+    Ok(DocumentStatus { modified: Some(modified), missing: false })
+    }).await.map_err(|error| error.to_string())?
 }
 fn stamp(path: &Path) -> Result<String, String> {
-    fs::metadata(path).and_then(|m| m.modified()).map(|t| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string()).map_err(|e| e.to_string())
+    modified_stamp(&fs::metadata(path).map_err(|error| error.to_string())?)
+}
+fn modified_stamp(metadata: &fs::Metadata) -> Result<String, String> {
+    metadata.modified().map(|t| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string()).map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn read_document(path: String) -> Result<Document, String> {
-    let target = PathBuf::from(&path);
-    let metadata = fs::metadata(&target).map_err(|e| format!("无法打开文件：{e}"))?;
-    if metadata.len() > 20 * 1024 * 1024 { return Err("支持 20 MB 以内的文本文件。".into()) }
-    let (content,encoding)=text_io::read(&target)?;
-    Ok(Document { content, modified: stamp(&target)?, path,text_encoding:encoding.into() })
+async fn read_document(path: String) -> Result<Document, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = Path::new(&path);
+        let metadata = local_paths::direct_file(target).map_err(|e| format!("无法打开文件：{e}"))?;
+        if metadata.len() > 20 * 1024 * 1024 { return Err("支持 20 MB 以内的文本文件。".into()); }
+        let modified = modified_stamp(&metadata)?;
+        let (content, encoding) = text_io::read(target)?;
+        Ok(Document { content, modified, path, text_encoding: encoding.into() })
+    }).await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn write_document(app: tauri::AppHandle, path: String, content: String, expected_modified: Option<String>, fail_if_missing: Option<bool>,text_encoding:Option<String>) -> Result<Saved, String> {
     tauri::async_runtime::spawn_blocking(move || {
     let target = PathBuf::from(&path);
     if fail_if_missing.unwrap_or(false) && !target.is_file() { return Err("自动保存已停止：原文件已移走或删除。".into()) }
-    let original_stamp = if target.exists() { Some(stamp(&target)?) } else { None };
-    if target.exists() {
-        if let Some(expected) = expected_modified.as_ref() {
-            if original_stamp.as_ref() != Some(expected) { return Err("文件已被其他应用修改。请另存为，避免覆盖新的内容。".into()) }
-        }
+    let original_stamp = if local_paths::entry_exists(&target)? { local_paths::direct_file(&target)?; Some(stamp(&target)?) } else { None };
+    if expected_modified.is_some() && expected_modified != original_stamp {
+        return Err("文件已移走或被其他应用修改。请另存为。".into());
     }
     if target.is_file() {
         let previous = text_io::read(&target)?.0;
@@ -110,16 +158,20 @@ async fn write_document(app: tauri::AppHandle, path: String, content: String, ex
     let bytes=text_io::encode(&content,text_encoding.as_deref().unwrap_or("utf8"))?;
     fs::write(temp.path(), bytes).map_err(|e| format!("保存失败：{e}"))?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    if (if target.exists() { Some(stamp(&target)?) } else { None }) != original_stamp { return Err("备份期间文件又被其他应用修改，原文件未覆盖。".into()) }
+    if (if local_paths::entry_exists(&target)? { Some(stamp(&target)?) } else { None }) != original_stamp { return Err("备份期间文件又被其他应用修改，原文件未覆盖。".into()) }
     // tempfile::persist atomically replaces the target; the original remains intact on failure.
-    temp.persist(&target).map_err(|e| format!("无法完成保存，原文件未替换：{e}"))?;
+    let result = if original_stamp.is_some() { temp.persist(&target) } else { temp.persist_noclobber(&target) };
+    result.map_err(|e| format!("无法完成保存，原文件未替换：{e}"))?;
     let history_warning = snapshot(&app, &path, &content, "已保存").err();
     Ok(Saved { modified: stamp(&target)?, path, history_warning })
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn launch_file() -> Option<String> {
-    launch_paths(std::env::args().skip(1),&std::env::current_dir().unwrap_or_default()).into_iter().next()
+async fn launch_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        launch_paths(std::env::args().skip(1), &std::env::current_dir().unwrap_or_default())
+            .into_iter().find(|path| is_launch_document(path)).map(|path| path.to_string_lossy().into_owned())
+    }).await.map_err(|error| error.to_string())
 }
 fn find_browser() -> Option<PathBuf> {
     let candidates = [
@@ -139,11 +191,19 @@ async fn export_pdf(html: String, path: String) -> Result<(), String> {
         let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
         let source = temp.path().join("document.html");
         let output = temp.path().join("document.pdf");
+        let target = PathBuf::from(path);
+        if !target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) { return Err("输出文件必须使用 .pdf 后缀。".into()); }
+        let old = if local_paths::entry_exists(&target)? { local_paths::direct_file(&target)?; Some(stamp(&target)?) } else { None };
+        const PRINT_CSP: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">"#;
+        let html = if let Some((before, after)) = html.split_once("<head>") {
+            if before.trim().eq_ignore_ascii_case("<!doctype html><html lang=\"zh-CN\">") { format!("{before}<head>{PRINT_CSP}{after}") }
+            else { format!("<!doctype html><head>{PRINT_CSP}</head>{html}") }
+        } else { format!("<!doctype html><head>{PRINT_CSP}</head>{html}") };
         fs::write(&source, html).map_err(|e| e.to_string())?;
         let url = url::Url::from_file_path(&source).map_err(|_| "临时路径无效")?;
         let mut command = Command::new(browser);
         if outline {command.arg("--generate-pdf-document-outline");}
-        command.args(["--headless=new", "--disable-gpu", "--no-pdf-header-footer", "--no-first-run", "--disable-extensions", "--disable-background-networking", "--allow-file-access-from-files"])
+        command.args(["--headless=new", "--disable-gpu", "--no-pdf-header-footer", "--no-first-run", "--disable-extensions", "--disable-background-networking"])
             .arg(format!("--user-data-dir={}", temp.path().join("profile").display()))
             .arg(format!("--print-to-pdf={}", output.display()))
             .arg(url.as_str()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -167,11 +227,13 @@ async fn export_pdf(html: String, path: String) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(150));
         }
         if !output.is_file() || fs::metadata(&output).map_err(|e| e.to_string())?.len() < 100 { return Err("没有生成有效的 PDF 文件。".into()) }
-        let target = PathBuf::from(path);
         let parent = target.parent().ok_or("输出路径无效")?;
         let dest = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         fs::copy(&output, dest.path()).map_err(|e| e.to_string())?;
-        dest.persist(target).map_err(|e| e.to_string())?;
+        let now = if local_paths::entry_exists(&target)? { Some(stamp(&target)?) } else { None };
+        if now != old { return Err("导出期间目标文件发生变化。".into()); }
+        let result = if old.is_some() { dest.persist(&target) } else { dest.persist_noclobber(&target) };
+        result.map_err(|e| e.to_string())?;
         Ok(())
     }).await.map_err(|e| e.to_string())?
 }
@@ -180,9 +242,10 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() { copy_tree(&entry.path(), &target)? }
-        else if kind.is_file() { let _ = fs::copy(entry.path(), &target); }
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if local_paths::redirects(&metadata) { continue }
+        if metadata.is_dir() { copy_tree(&entry.path(), &target)? }
+        else if metadata.is_file() { fs::copy(entry.path(), &target)?; }
     }
     Ok(())
 }
@@ -194,13 +257,59 @@ fn migrate_legacy_data() {
         let base = PathBuf::from(base);
         let legacy = base.join("com.paperleaf.editor");
         let current = base.join("com.yeran.editor");
-        if !legacy.is_dir() || current.exists() { continue }
-        let staging = base.join("com.yeran.editor.migrating");
-        let _ = fs::remove_dir_all(&staging);
-        if copy_tree(&legacy, &staging).is_ok() { let _ = fs::rename(&staging, &current); }
-        let _ = fs::remove_dir_all(&staging);
+        if local_paths::real_directory(&legacy).is_err() || current.exists() { continue }
+        let Ok(staging) = tempfile::Builder::new().prefix(".yeran-migration-").tempdir_in(base) else { continue };
+        let copy = staging.path().join("app-data");
+        if copy_tree(&legacy, &copy).is_ok() { let _ = fs::rename(&copy, &current); }
     }
 }
+
+#[cfg(all(test, windows))]
+mod file_safety_tests {
+    use super::*;
+    use tauri::async_runtime::block_on;
+
+    #[test]
+    fn bundle_updates_preserve_unlisted_files_and_refuse_traversal() {
+        let test = tempfile::tempdir().unwrap();
+        let target = test.path().join("fixture.textbundle");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("text.md"), "before").unwrap();
+        fs::write(target.join("extra.txt"), "keep").unwrap();
+        fs::write(target.join("info.json"), r#"{"version":2}"#).unwrap();
+        let path = target.to_str().unwrap().to_owned();
+        let files = || vec![
+            packages::PackageFile { name: "text.md".into(), data: b"after".to_vec() },
+            packages::PackageFile { name: "info.json".into(), data: br#"{"version":2}"#.to_vec() },
+        ];
+        assert!(block_on(packages::write_textbundle(path.clone(), files(), None, None)).is_err());
+        let stamp = packages::directory_stamp(&target).unwrap();
+        let mut invalid = files();
+        invalid.push(packages::PackageFile { name: "../outside.md".into(), data: b"unsafe".to_vec() });
+        assert!(block_on(packages::write_textbundle(path.clone(), invalid, Some(stamp.clone()), None)).is_err());
+        assert_eq!(fs::read_to_string(target.join("text.md")).unwrap(), "before");
+        assert!(!test.path().join("outside.md").exists());
+        block_on(packages::write_textbundle(path, files(), Some(stamp), None)).unwrap();
+        assert_eq!(fs::read_to_string(target.join("text.md")).unwrap(), "after");
+        assert_eq!(fs::read_to_string(target.join("extra.txt")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn pdf_export_writes_a_pdf_and_refuses_other_destinations() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("untouched.md");
+        fs::write(&original, "keep").unwrap();
+        let html = r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body><h1>Yeran PDF</h1></body></html>"#;
+        assert!(block_on(export_pdf(html.into(), original.to_str().unwrap().into())).is_err());
+        assert_eq!(fs::read_to_string(original).unwrap(), "keep");
+        if find_browser().is_some() {
+            let output = temp.path().join("output.pdf");
+            block_on(export_pdf(html.into(), output.to_str().unwrap().into())).unwrap();
+            assert!(fs::read(output).unwrap().starts_with(b"%PDF"));
+        }
+    }
+}
+
 fn main() {
     migrate_legacy_data();
     tauri::Builder::default()

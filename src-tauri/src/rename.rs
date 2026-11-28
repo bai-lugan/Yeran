@@ -23,7 +23,7 @@ fn move_without_replace(_source:&Path,_target:&Path)->Result<(),String>{Err("当
 
 fn rename_file(path:&Path,name:&str,expected:Option<&str>,root:Option<&Path>)->Result<(PathBuf,String),String>{
  checked_name(name,path)?;
- if fs::symlink_metadata(path).map_err(|e|e.to_string())?.file_type().is_symlink(){return Err("不支持重命名符号链接。".into())}
+ if super::local_paths::redirects(&fs::symlink_metadata(path).map_err(|e|e.to_string())?){return Err("不支持重命名重解析点。".into())}
  let source=path.canonicalize().map_err(|e|e.to_string())?;
  if !source.is_file()&&!(source.is_dir()&&family(&source)==2){return Err("请选择文稿文件。".into())}
  if let Some(root)=root{let root=root.canonicalize().map_err(|e|e.to_string())?;if !source.starts_with(root){return Err("目录不在当前文件夹内。".into())}}

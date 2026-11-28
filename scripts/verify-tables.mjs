@@ -14,7 +14,7 @@ async function paste(text,html=''){await page.locator('.paper-editor').evaluate(
 async function test(name,run){await run();results.push(name);console.log('PASS',name)}
 try{
 await page.goto((process.env.YERAN_TEST_URL || 'http://127.0.0.1:1420'));await ready()
-await test('typing and DOM composition changes survive tab switching and recovery',async()=>{
+await test('typing and DOM composition changes survive tab switching',async()=>{
   await reset();await page.locator('td').first().click();await page.keyboard.type('new text');await page.keyboard.insertText('中文输入')
   assert.ok((await markdown()).includes('new text中文输入'))
   // A native composing input may mutate a text node rather than use a Tiptap command.
@@ -22,13 +22,12 @@ await test('typing and DOM composition changes survive tab switching and recover
   await page.waitForFunction(()=>window.__yeran.getMarkdown().includes('组合输入'))
   const original=await markdown(), id=await page.evaluate(()=>window.__yeran.activeId.value)
   await page.getByRole('button',{name:'新建标签',exact:true}).click();await page.evaluate(id=>window.__yeran.activateTab(id),id);assert.equal(await markdown(),original)
-  await page.reload();await ready();assert.equal(await markdown(),original)
 })
 await test('row/column controls, right-click target, deletion undo and Markdown column alignment',async()=>{
   await reset();await page.locator('td').first().click()
   await page.getByRole('button',{name:'向下插入行',exact:true}).click();assert.equal(await page.locator('.paper-editor tr').count(),4)
   await page.getByRole('button',{name:'向右插入列',exact:true}).click();assert.equal(await page.locator('.paper-editor tr').first().locator('th').count(),4)
-  await page.locator('tr').nth(2).locator('td').nth(2).click({button:'right'});await page.getByRole('menuitem',{name:'删除当前行',exact:true}).click();assert.equal(await page.locator('.paper-editor tr').count(),3)
+  await page.locator('tr').nth(2).locator('td').nth(2).click({button:'right'});await page.getByRole('menuitem',{name:'行操作',exact:true}).click();await page.getByRole('menuitem',{name:'删除当前行',exact:true}).click();assert.equal(await page.locator('.paper-editor tr').count(),3)
   await page.keyboard.press('Control+z');assert.equal(await page.locator('.paper-editor tr').count(),4)
   await page.locator('tr').nth(2).locator('td').nth(2).click();await page.getByRole('button',{name:'整列居中',exact:true}).click()
   const aligned=await page.locator('.paper-editor tr').evaluateAll(rows=>rows.map(row=>getComputedStyle(row.children[2]).textAlign));assert.ok(aligned.every(value=>value==='center'))
@@ -59,14 +58,18 @@ await test('Excel TSV and HTML paste create tables and fill/expand existing cell
   const multiline=await markdown();await page.evaluate(md=>window.__yeran.replaceDocument(md,null,null),multiline)
   const text=await page.locator('td').first().innerText();assert.ok(text.includes('多行')&&text.includes('说明'));assert.ok(await page.locator('td').first().locator('br').count()>0);assert.ok((await markdown()).includes('A'))
 })
-await test('column drag changes layout, preserves typing, recovers widths and exports cleanly',async()=>{
+await test('column drag changes layout, preserves typing, preserves widths across tabs and exports cleanly',async()=>{
   await reset();await page.locator('td').first().click()
   const before=await page.locator('th').first().boundingBox();const handle=await page.locator('.table-column-resizer').first().boundingBox()
   await page.mouse.move(handle.x+handle.width/2,before.y+before.height/2);await page.mouse.down();await page.mouse.move(handle.x+handle.width/2+70,before.y+before.height/2,{steps:8});await page.mouse.up()
   assert.ok((await page.locator('th').first().boundingBox()).width>before.width+50)
   await page.locator('td').first().click();await page.keyboard.insertText('调整列宽后还能输入')
-  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('yeran.session.v3')).tabs.find(tab=>tab.id===window.__yeran.activeId.value).tableWidths?.[0])
-  const width=(await page.locator('th').first().boundingBox()).width;await page.reload();await ready();assert.ok(Math.abs((await page.locator('th').first().boundingBox()).width-width)<1);assert.ok((await markdown()).includes('调整列宽后还能输入'))
+  const width=(await page.locator('th').first().boundingBox()).width
+  const tab=await page.evaluate(()=>window.__yeran.activeId.value)
+  await page.getByRole('button',{name:'新建标签',exact:true}).click()
+  await page.evaluate(id=>window.__yeran.activateTab(id),tab)
+  assert.ok(Math.abs((await page.locator('th').first().boundingBox()).width-width)<1)
+  assert.ok((await markdown()).includes('调整列宽后还能输入'))
   const html=await page.evaluate(()=>window.__yeran.createPrintHtml());assert.ok(!html.includes('class="table-resizers"'));assert.ok(!html.includes('class="selectedCell"'))
   await page.locator('td').first().click();await page.getByRole('button',{name:'更多表格操作'}).click();await page.waitForFunction(()=>getComputedStyle(document.querySelector('.table-context-menu')).opacity==='1');await page.screenshot({path:out+'/table-controls.png'});await page.keyboard.press('Escape')
 })

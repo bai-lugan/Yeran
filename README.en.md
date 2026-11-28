@@ -4,48 +4,29 @@
 
 **A WYSIWYG Markdown editor with live pagination.**
 
-**VS Code-inspired file management × Notion-inspired block editing × Typora-inspired Markdown writing.**
+Write directly in rendered documents and switch seamlessly between continuous writing and live A4 pages, combining effortless Markdown writing with clean print and PDF layout.
 
-Edit rendered text directly and switch between continuous writing and A4 pages. Lay out like Word. Write like Typora.
+## Download (v2.0.9 · Windows x64)
 
-## Download 2.0.4
-
-Windows x64 · v2.0.4
-
-| Edition | Download | Getting started |
+| Package | Download | Notes |
 | --- | --- | --- |
-| Installer (recommended) | [Download Windows installer](https://github.com/bai-lugan/Yeran/releases/download/v2.0.4/Yeran_2.0.4_x64-setup.exe) | Install with shortcuts and file open-with registration |
-| Portable | [Download portable ZIP](https://github.com/bai-lugan/Yeran/releases/download/v2.0.4/Yeran-2.0.4-portable.zip) | Extract and run `Yeran-2.0.4.exe` |
+| Installer (recommended) | [Yeran-2.0.9-x64-setup.exe](https://github.com/bai-lugan/Yeran/releases/download/v2.0.9/Yeran-2.0.9-x64-setup.exe) | Standard Windows installer |
+| ZIP Archive | [Yeran-2.0.9-x64.zip](https://github.com/bai-lugan/Yeran/releases/download/v2.0.9/Yeran-2.0.9-x64.zip) | Includes the installer and HTML figure example |
 
-[All assets and source](https://github.com/bai-lugan/Yeran/releases/tag/v2.0.4) · [SHA-256 checksums](https://github.com/bai-lugan/Yeran/releases/download/v2.0.4/SHA256SUMS-v2.0.4.txt)
+[All release assets](https://github.com/bai-lugan/Yeran/releases/tag/v2.0.9) · [SHA-256 checksums](https://github.com/bai-lugan/Yeran/releases/download/v2.0.9/Yeran-2.0.9-x64-SHA256.txt)
 
-WebView2 Runtime is required; PDF export uses a locally installed Edge or Chrome. Keep the license files included in the portable package.
+## Features
 
-2.0.4 fixes stale table controls while scrolling, cross-page selection, undo boundaries and duplicated equals signs, and includes the IME autosave fix. [Release notes](PATCH_NOTES_2.0.4.md)
+- **Live Pagination & Export:** Switch instantly between continuous mode and live A4 pagination, with per-page portrait/landscape mixing, manual page breaks, repeated table headers, direct printing, and PDF export.
+- **WYSIWYG Markdown:** Full support for headings, lists, blockquotes, links, images, syntax highlighting, LaTeX math, Mermaid diagrams, footnotes, and TOC; includes `/` slash commands, block selection and grouped dragging, toggles, tasks, text colors and highlights, plus focus and typewriter modes.
+- **Embedded HTML Figures:** Type `/html` in an empty paragraph or use an `html-figure` code fence to embed HTML & CSS figures that scale cleanly to the page; see [examples/HTML-figure-demo.md](examples/HTML-figure-demo.md).
+- **Tables & Object Layout:** Edit cells, paste from Excel, drag entire rows/columns, and style backgrounds; resize and independently align images, Mermaid diagrams, code blocks, and tables.
+- **Workspace & File Formats:** Sidebar folder tree, multi-tab editing, quick open, and cross-file search; supports Markdown (with an assets folder), TextPack / TextBundle, and plain text / common script & config files.
+- **Safety & Appearance:** Find and replace, optional auto-save, recovery drafts, file history, and external change detection; available in Simplified Chinese, Traditional Chinese, and English with Light, Dark, and System themes.
 
-## What's in 2.0.4
+## Development
 
-- **File management:** folder tree, open editors, tabs and cross-file search; create files/folders from context menus and rename files with F2.
-- **Direct writing:** WYSIWYG editing, slash commands, margin-based block selection and grouped dragging, toggles, tasks, text colors and highlights.
-- **Markdown editing:** headings, lists, quotes, links, images, tables, full Mermaid, syntax highlighting, LaTeX math, footnotes and TOC; focus and typewriter modes.
-- **Page layout:** live A4 pagination, continuous mode, mixed page orientations, manual breaks and repeated table headers; separate Print and PDF export actions.
-- **Tables:** cell editing, Excel paste, whole-row/column dragging, insertion/deletion, widths and backgrounds.
-- **Object layout:** resize images, Mermaid, code and whole tables, with independent left/center/right placement and an editor context menu.
-- **Document protection:** find/replace, optional auto-save, recovery drafts, file history and external-change detection.
-
-Simplified Chinese, Traditional Chinese and English interfaces are available. Choose Light, Dark or System (default) appearance.
-
-## File formats
-
-New documents default to Markdown. With images, choose **Markdown + an assets folder** or a **single TextPack file** when saving. TextBundle is also supported.
-
-TXT, extensionless files and common scripts/configuration files open as literal text, with continuous/paged editing, Print and PDF export. UTF-8 and BOM-marked UTF-16 are supported. HTML opens as source text.
-
-Windows x64 only. A single cell taller than a whole page still has pagination limitations; check print output for complex tables and HTML. Collaboration, Word/ePub export, auto-update and installer code signing are not included. See the [V2 release notes](PATCH_NOTES_2.0.4.md), [Typora comparison](TYPORA_COMPARISON.md), [Notion editing comparison](NOTION_COMPARISON.md) and [validation record](VALIDATION.md).
-
-## Development and license
-
-Tauri 2 / Rust + Vue 3 / TypeScript + Tiptap 3 / ProseMirror.
+Built with Tauri 2 (Rust) + Vue 3 (TypeScript) + Tiptap 3.
 
 ```powershell
 npm ci
@@ -54,6 +35,6 @@ npm run check
 ./Build-Desktop.ps1 -Installer
 ```
 
-Desktop builds require Node.js, Rust MSVC, Visual Studio C++ Build Tools and the Windows SDK.
+## License
 
-Yeran's own code is [MIT licensed](LICENSE). Third-party components retain their upstream licenses. See the [license audit](LICENSE_AUDIT.md), [third-party notices](release/THIRD_PARTY_NOTICES.txt) and [TextBundle compatibility notes](TEXTBUNDLE_COMPATIBILITY.md).
+Licensed under the [MIT](LICENSE) License.

@@ -1,0 +1,21 @@
+#startup {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: #eef0f3;
+  color: #26364f;
+  font: 15px/1.6 system-ui, sans-serif;
+}
+#startup > div { max-width: 36rem; }
+#startup p { margin: 0 0 12px; }
+#startup-detail { overflow-wrap: anywhere; user-select: text; }
+#startup-retry { color: #2853a7; }
+
+@media (prefers-color-scheme: dark) {
+  #startup { background: #1d2430; color: #e6edf8; }
+  #startup-retry { color: #9abaff; }
+}

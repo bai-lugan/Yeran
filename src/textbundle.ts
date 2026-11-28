@@ -1,3 +1,4 @@
+import { randomId } from './id'
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'
 import type { JSONContent } from '@tiptap/core'
 import { imageBytes,imageDigest,imageExtension } from './image-resources'
@@ -32,7 +33,7 @@ export function parseBundle(input:Record<string,Uint8Array>):BundleData {
   const texts=Object.keys(normalized).filter(p=>/^text\.(markdown|md|txt)$/i.test(p));if(texts.length!==1)throw new Error('TextBundle 必须包含唯一的 text.markdown、text.md 或 text.txt。')
   const textPath=texts[0]!,content=new TextDecoder('utf-8',{fatal:true}).decode(normalized[textPath])
   if(content.length>20*1024*1024)throw new Error('Markdown 正文超过 20 MB。')
-  return{key:crypto.randomUUID(),info,files:normalized,textPath,content}
+  return{key:randomId(),info,files:normalized,textPath,content}
 }
 export function unpackTextPack(bytes:Uint8Array){if(bytes.byteLength>LIMIT)throw new Error('TextPack 文件超过 64 MB。');let total=0,count=0;const names=new Set<string>()
   return parseBundle(unzipSync(bytes,{filter:file=>{const name=packagePath(file.name).toLowerCase();if(names.has(name))throw new Error('TextPack 包含重名或仅大小写不同的文件。');names.add(name);if(++count>COUNT||file.originalSize>LIMIT||(total+=file.originalSize)>LIMIT)throw new Error('TextPack 解压内容超过安全大小限制。');return true}}))
@@ -44,7 +45,7 @@ export async function bundleAssetURL(key:string,path:string){const normalized=pa
 export function releaseBundleURLs(){for(const cache of urls.values())for(const url of cache.values())URL.revokeObjectURL(url);urls.clear()}
 export async function createBundleDocument(options:{json:JSONContent;prefix:string;serialize:(doc:JSONContent)=>string;bundleKey?:string;images:Record<string,string>;documentPath?:string}) {
   const original=options.bundleKey?await getBundle(options.bundleKey):undefined
-  const data:BundleData={key:original?.key||crypto.randomUUID(),info:{...(original?.info||{}),version:2,type:'net.daringfireball.markdown'},files:{...original?.files},textPath:original?.textPath||'text.markdown',content:''}
+  const data:BundleData={key:original?.key||randomId(),info:{...(original?.info||{}),version:2,type:'net.daringfireball.markdown'},files:{...original?.files},textPath:original?.textPath||'text.markdown',content:''}
   if(!original){data.info.transient=false;data.info.creatorIdentifier='com.yeran.editor'}
   const json=structuredClone(options.json),rewrites:Record<string,string>={}
   async function visit(node:JSONContent):Promise<void>{if(node.type==='image'){

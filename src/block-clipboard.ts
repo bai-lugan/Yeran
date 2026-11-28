@@ -1,10 +1,11 @@
 import type {Editor} from '@tiptap/core'
-import {DOMSerializer,type Node as PMNode} from '@tiptap/pm/model'
+import {DOMSerializer,Fragment,Slice,type Node as PMNode} from '@tiptap/pm/model'
+import {tableClipboardText} from './table-clipboard'
 export function serializeBlockNodes(editor:Editor,nodes:PMNode[]){
  const content=document.createElement('div'),serializer=DOMSerializer.fromSchema(editor.schema)
  for(const node of nodes)content.append(serializer.serializeNode(node))
  content.firstElementChild?.setAttribute('data-pm-slice','0 0 []')
- return{html:content.innerHTML,text:editor.markdown!.serialize({type:'doc',content:nodes.map(n=>n.toJSON())})}
+ return{html:content.innerHTML,text:(nodes.length===1?tableClipboardText(new Slice(Fragment.from(nodes[0]!),0,0)):undefined)??editor.markdown!.serialize({type:'doc',content:nodes.map(n=>n.toJSON())})}
 }
 export async function copyBlockNodes(editor:Editor,nodes:PMNode[]){
  const data=serializeBlockNodes(editor,nodes)

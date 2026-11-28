@@ -1,4 +1,4 @@
-import {connectNative,nativePage} from './native-test.mjs'
+import {connectNative,nativePage,reopenNativeFile} from './native-test.mjs'
 import assert from 'node:assert/strict'
 import {mkdir,readFile,writeFile,stat} from 'node:fs/promises'
 import {spawn} from 'node:child_process'
@@ -19,10 +19,10 @@ try{
   for(const name of ['原文.txt','LICENSE','page.html']){const file=path.join(out,name),text='\uFEFF---\r\n# literal\r\n\t**bold**  \n<script>window.__executed=true</script>\r';const bytes=Buffer.from(text);await writeFile(file,bytes);await open(file);assert.ok(await page.locator('.plain-line').count()>3);assert.equal(await page.locator('.paper-editor script,.paper-editor h1').count(),0);await save();assert.deepEqual(await readFile(file),bytes)}assert.equal(await page.evaluate(()=>window.__executed),undefined)
  })
  await test('native UTF-16 LE and BE remain in their original encoding after edits and recovery',async()=>{
-  for(const encoding of ['utf16le','utf16be']){let bytes=Buffer.from('\uFEFF中文🙂\r\n\tend  ','utf16le');if(encoding==='utf16be')bytes=Buffer.from(bytes).swap16();const file=path.join(out,encoding+'.txt');await writeFile(file,bytes);const doc=await invoke('read_document',{path:file});assert.equal(doc.textEncoding,encoding);await open(file);await save();assert.deepEqual(await readFile(file),bytes);await edit(' NativeEdit');await save();let expected=Buffer.from('\uFEFF中文🙂\r\n\tend   NativeEdit','utf16le');if(encoding==='utf16be')expected.swap16();assert.deepEqual(await readFile(file),expected)}await page.reload();await page.locator('.plain-line').first().waitFor();await stub();assert.equal(await page.locator('.plain-mode-label').innerText(),'纯文本');await save();assert.equal((await invoke('read_document',{path:path.join(out,'utf16be.txt')})).textEncoding,'utf16be')
+  for(const encoding of ['utf16le','utf16be']){let bytes=Buffer.from('\uFEFF中文🙂\r\n\tend  ','utf16le');if(encoding==='utf16be')bytes=Buffer.from(bytes).swap16();const file=path.join(out,encoding+'.txt');await writeFile(file,bytes);const doc=await invoke('read_document',{path:file});assert.equal(doc.textEncoding,encoding);await open(file);await save();assert.deepEqual(await readFile(file),bytes);await edit(' NativeEdit');await save();let expected=Buffer.from('\uFEFF中文🙂\r\n\tend   NativeEdit','utf16le');if(encoding==='utf16be')expected.swap16();assert.deepEqual(await readFile(file),expected)}await reopenNativeFile(page,path.join(out,'utf16be.txt'));await stub();assert.equal(await page.locator('.plain-mode-label').innerText(),'纯文本');await save();assert.equal((await invoke('read_document',{path:path.join(out,'utf16be.txt')})).textEncoding,'utf16be')
  })
  await test('native Enter and tab retain CRLF while automatic saving writes text without a picker',async()=>{
-  const file=path.join(out,'auto.txt');await writeFile(file,'one\r\ntwo  ');await open(file);await page.getByRole('button',{name:'更多文件操作',exact:true}).click();await page.getByRole('menuitemcheckbox',{name:'自动保存到文件',exact:true}).click();await page.keyboard.press('Escape');await edit(' edit');await page.keyboard.press('Enter');await page.keyboard.press('Tab');await page.keyboard.type('# plain');await eventually(async()=>await readFile(file,'utf8')==='one\r\ntwo   edit\r\n\t# plain');await clean();await page.getByRole('button',{name:'更多文件操作',exact:true}).click();await page.getByRole('menuitemcheckbox',{name:'自动保存到文件',exact:true}).click();await page.keyboard.press('Escape')
+  const file=path.join(out,'auto.txt');await writeFile(file,'one\r\ntwo  ');await open(file);await page.getByRole('button',{name:'更多文件操作',exact:true}).click();if(await page.getByRole('menuitemcheckbox',{name:'自动保存到文件',exact:true}).getAttribute('aria-checked')!=='true')await page.getByRole('menuitemcheckbox',{name:'自动保存到文件',exact:true}).click();await page.keyboard.press('Escape');await edit(' edit');await page.keyboard.press('Enter');await page.keyboard.press('Tab');await page.keyboard.type('# plain');await eventually(async()=>await readFile(file,'utf8')==='one\r\ntwo   edit\r\n\t# plain');await clean();await page.getByRole('button',{name:'更多文件操作',exact:true}).click();await page.getByRole('menuitemcheckbox',{name:'自动保存到文件',exact:true}).click();await page.keyboard.press('Escape')
  })
  // Native selectionchange is delivered asynchronously after Home/End; wait for it before the next shortcut.
  await test('native cross-line typing and word deletion preserve the final newline state',async()=>{
@@ -52,11 +52,21 @@ try{
  await test('an extensionless command-line file forwards to the running window as plain text',async()=>{
   const file=path.join(out,'LAUNCH_TEXT');await writeFile(file,'# Raw launch');const child=spawn(path.resolve(process.env.YERAN_TEST_EXECUTABLE||'.oil-ui/yeran-09-dev/qa-yeran.exe'),[path.basename(file)],{cwd:out,windowsHide:true,stdio:'ignore'});await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{child.kill();reject(Error('Secondary instance did not exit'))},10000);child.on('exit',code=>{clearTimeout(timer);code===0?resolve():reject(Error('Secondary exit '+code))});child.on('error',reject)});await page.waitForFunction(file=>document.querySelector('.document-tab.active')?.getAttribute('title')===file,file);assert.equal(await page.locator('.plain-line').innerText(),'# Raw launch')
  })
- await test('upgrading a clean legacy TXT draft reloads original bytes; dirty recovery is retained',async()=>{
-  const file=path.join(out,'legacy.txt'),original='  # original  \r\n\r\nlast\r\n';await writeFile(file,original);
-  await page.addInitScript(()=>{const fixture=localStorage.getItem('yeran.qa.legacy');if(fixture)localStorage.setItem('yeran.session.v3',fixture)});const legacy=dirty=>page.evaluate(({file,dirty})=>{localStorage.setItem('yeran.qa.legacy',JSON.stringify({activeId:'legacy-tab',tabs:[{id:'legacy-tab',path:file,markdown:dirty?'Keep unsaved legacy draft':'Normalized old Markdown',baseline:'Normalized old Markdown',dirty,modified:null}]}))},{file,dirty});
-  await legacy(false);await page.reload();await page.locator('.plain-mode-label').waitFor();await stub();assert.deepEqual(await page.locator('.plain-line').allTextContents(),['  # original  ','','last','']);await save();assert.equal(await readFile(file,'utf8'),original);
-  await legacy(true);await page.reload();await page.locator('.plain-mode-label').waitFor();await stub();assert.equal(await page.locator('.plain-line').innerText(),'Keep unsaved legacy draft');assert.equal(await page.locator('.document-tab.active .tab-dirty').count(),1);assert.equal(await readFile(file,'utf8'),original);await page.evaluate(()=>localStorage.removeItem('yeran.qa.legacy'))
+ await test('old TXT drafts can be opened separately without touching the original disk file', async()=>{
+  const file=path.join(out,'legacy.txt'), original='  # original  \r\n\r\nlast\r\n'
+  await writeFile(file,original)
+  await page.evaluate(path=>localStorage.setItem('yeran.session.v3',JSON.stringify({tabs:[
+    {id:'legacy-tab',path,markdown:'Keep unsaved legacy draft',dirty:true}
+  ]})),file)
+  await page.reload()
+  await page.locator('.paper-editor').waitFor()
+  assert.equal(await page.locator('.document-tab.active').getAttribute('title')===file,false)
+  await page.locator('.file-menu-toggle').click()
+  await page.getByRole('menuitem',{name:'手动恢复旧草稿',exact:true}).click()
+  await page.getByRole('tab').filter({hasText:'legacy.txt'}).click()
+  assert.equal(await page.locator('.plain-line').innerText(),'Keep unsaved legacy draft')
+  assert.equal(await page.locator('.document-tab.active').getAttribute('title'),'legacy.txt')
+  assert.equal(await readFile(file,'utf8'),original)
  })
  assert.deepEqual(errors,[]);await writeFile(path.join(out,'verification.json'),JSON.stringify({passed:results.length,results,errors},null,2));console.log('Evidence '+out)
 }catch(e){console.log('ERRORS',errors);await page.screenshot({path:path.join(out,'failure.png')});throw e}finally{await writeFile(path.join(out,'history-keys.json'),JSON.stringify([...qaHistoryKeys],null,2));await browser.close()}

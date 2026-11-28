@@ -1,49 +1,15 @@
+import { randomId } from './id'
 import DOMPurify from 'dompurify'
 import type { Editor } from '@tiptap/core'
 import { waitForMath } from './blocks'
 import { waitForCodeHighlighting } from './code-highlighting'
 import { waitForMermaid, sanitizeMermaidSvg } from './mermaid'
+import { markPrintBlocks, printSliceContent } from './print-slices'
 
-export const STARTER = `# 把文字，写在纸上
-
-打开一篇 Markdown，就从这里开始。直接点击文字修改，标题、列表和表格会保留排版。写到页底，内容会自动流入下一张 A4。
-
-## 先写，再调整
-
-输入 \`#\` 加空格创建标题，输入 \`-\` 加空格开始列表。选中文字后，按 **Ctrl+B** 加粗，按 **Ctrl+I** 斜体。你也可以使用上方工具栏。
-
-好的写作工具应该让人忘记工具本身。纸张的边界留在视野里，想法不必为了导出而反复中断。
-
-> 写作时看见的页边距和分页，也应该出现在最后交出去的文档里。
-
-## 一份简短的写作清单
-
-- 给文档起一个清楚的标题
-- 用小标题组织内容
-- 在页面设置中调整字体、字号和页边距
-- 导出前检查表格、图片与跨页段落
-
-## 记录一个想法
-
-| 阶段 | 要做的事 | 带走的结果 |
-| --- | --- | --- |
-| 起草 | 把想到的事情写下来 | 完整的初稿 |
-| 整理 | 调整段落与顺序 | 清楚的结构 |
-| 交付 | 检查分页并导出 | 可以分享的 PDF |
-
-按 **Ctrl+O** 打开本地文件，按 **Ctrl+S** 保存 Markdown。页然会在本机保留恢复草稿，意外关闭后可以接着写。
-
-## 为下一页留一点空间
-
-页然使用 A4 纸张，默认页边距为 20 毫米。你可以在右上角的页面设置里切换为宋体，增加行距，或把页边距调得更宽。
-
-文档的内容仍然保存在 Markdown 文件里。字体与页边距属于当前应用的排版设置，不会把普通段落变成复杂的格式代码。
-
-继续写，下一页就在下面。
-`
-
-export interface Layout { font: 'sans' | 'serif'; fontSize: number; lineHeight: number; margin: number; orientation: 'portrait' | 'landscape'; repeatTableHeaders: boolean }
-export const DEFAULT_LAYOUT: Layout = { font: 'sans', fontSize: 16, lineHeight: 1.8, margin: 20, orientation: 'portrait', repeatTableHeaders: true }
+export interface Layout { font: 'sans' | 'serif'; fontSize: number; lineHeight: number; paragraphGap: number; margin: number; orientation: 'portrait' | 'landscape'; repeatTableHeaders: boolean }
+export const STANDARD_LAYOUT = { fontSize: 16, lineHeight: 1.8, paragraphGap: 16, margin: 20 }
+export const COMPACT_LAYOUT = { fontSize: 14, lineHeight: 1.5, paragraphGap: 8, margin: 15 }
+export const DEFAULT_LAYOUT: Layout = { ...STANDARD_LAYOUT, font: 'sans', orientation: 'portrait', repeatTableHeaders: true }
 export const PAGE_WIDTH = 794
 export const PAGE_HEIGHT = 1123
 export const PAGE_GAP = 28
@@ -52,10 +18,42 @@ export const mm = (value: number) => value * 96 / 25.4
 export interface PrintSettings {headerLeft:string;headerRight:string;footerLeft:string;footerRight:string;bookmarks:boolean;margin?:number}
 export const DEFAULT_PRINT:PrintSettings={headerLeft:'',headerRight:'',footerLeft:'',footerRight:'{page}',bookmarks:true}
 
+const PRINT_CONTENT_CSS = `
+  .pdf-content .paper-editor{margin:0!important;box-shadow:none!important;border-color:transparent!important;outline:0!important}
+  /* HTML parsing inserts tbody around the extension's direct tr children. */
+  .pdf-content .table-plus>tbody:not(.table-row-group){display:contents!important}
+  .pdf-content .table-plus>tbody:not(.table-row-group)>tr{display:grid!important}
+  .pdf-content .paper-editor:not(.mixed-page-doc) .table-plus>tbody:not(.table-row-group)>tr{min-width:100%}
+  .pdf-content .paper-editor p.is-editor-empty:first-child:before{display:none}
+`
+
+function stripPairedHtml(markdown: string, tag: 'script' | 'iframe') {
+  const closing = new RegExp(`</${tag}>`, 'gi')
+  let end = closing.exec(markdown)
+  if (!end) return markdown
+
+  const opening = new RegExp(`<${tag}\\b`, 'gi')
+  const chunks: string[] = []
+  let from = 0
+  for (let start = opening.exec(markdown); start && end; start = opening.exec(markdown)) {
+    const bracket = markdown.indexOf('>', opening.lastIndex)
+    if (bracket === -1) break
+    while (end && end.index < bracket) end = closing.exec(markdown)
+    if (!end) break
+    chunks.push(markdown.slice(from, start.index))
+    from = closing.lastIndex
+    opening.lastIndex = from
+    end = closing.exec(markdown)
+  }
+  if (!from) return markdown
+  chunks.push(markdown.slice(from))
+  return chunks.join('')
+}
+
 export function safeMarkdown(markdown: string) {
   // Code is literal text. Protect fenced/indented blocks and inline code before
   // rejecting active HTML elsewhere, so script examples survive opening files.
-  const code:string[]=[],prefix='\u0000yeran-code-'+crypto.randomUUID()+':'
+  const code:string[]=[],prefix='\u0000yeran-code-'+randomId()+':'
   const keep=(text:string)=>prefix+(code.push(text)-1)+'\u0000'
   const opening=/^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm
   let result='',from=0,match:RegExpExecArray|null
@@ -70,15 +68,21 @@ export function safeMarkdown(markdown: string) {
   result+=markdown.slice(from)
   result=result.replace(/^(?:(?: {4}|\t)[^\r\n]*(?:\r?\n|$))+/gm,keep)
   result=result.replace(/(?<![\\`])(`+)(?!`)([\s\S]*?[^`])?\1(?!`)/g,keep)
-  result=result.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi,'')
-  for(let i=code.length-1;i>=0;i--)result=result.replaceAll(prefix+i+'\u0000',()=>code[i]!)
-  return result
+  result = stripPairedHtml(stripPairedHtml(result, 'script'), 'iframe')
+  if (!code.length) return result
+  const placeholder = new RegExp(prefix+'(\\d+)\u0000', 'g')
+  const restore = (text: string): string => text.replace(placeholder, (_match, index: string) => {
+    const literal = code[Number(index)]!
+    return literal.includes(prefix) ? restore(literal) : literal
+  })
+  return restore(result)
 }
 
 export interface PageSlice { top: number; height: number; left?: number; width?: number }
 export function getPageSlices(root: HTMLElement): PageSlice[] {
-  const scale = root.getBoundingClientRect().width / root.offsetWidth || 1
-  const base = root.getBoundingClientRect().top
+  const rect = root.getBoundingClientRect()
+  const scale = rect.width / root.offsetWidth || 1
+  const base = rect.top
   if (root.classList.contains('mixed-page-doc')) {
     const sheets = [...root.querySelectorAll<HTMLElement>(':scope > .mixed-pagination > .mixed-sheet-background')]
     if (sheets.length) return sheets.map(sheet => ({ top: parseFloat(sheet.style.top), height: sheet.offsetHeight, left: parseFloat(sheet.style.left), width: sheet.offsetWidth }))
@@ -122,11 +126,17 @@ export async function createPrintHtml(editor: Editor, title: string, print?:Prin
   const pageWidth = root.offsetWidth
   const pageHeight = parseFloat(getComputedStyle(root).getPropertyValue('--rm-page-height')) || PAGE_HEIGHT
   const slices = getPageSlices(root)
-  const headingPages=[...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')].map(heading=>{const y=(heading.getBoundingClientRect().top-root.getBoundingClientRect().top)/(root.getBoundingClientRect().width/root.offsetWidth||1);return Math.max(0,slices.findIndex(slice=>y>=slice.top-1&&y<slice.top+slice.height))})
+  const rootBounds = root.getBoundingClientRect(), scale = rootBounds.width / pageWidth || 1
+  const headingPages = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')].map(heading => {
+    const y = (heading.getBoundingClientRect().top - rootBounds.top) / scale
+    return Math.max(0, slices.findIndex(slice => y >= slice.top - 1 && y < slice.top + slice.height))
+  })
   let css = [...document.styleSheets].map(sheet => {
     try { return [...sheet.cssRules].map(rule => rule.cssText).join('\n') } catch { return '' }
   }).join('\n')
   const clone = root.cloneNode(true) as HTMLElement
+  clone.querySelectorAll('[data-print-block]').forEach(el => el.removeAttribute('data-print-block'))
+  let blockBounds = slices.length > 1 && Math.abs(scale - 1) < .001 ? markPrintBlocks(root, clone) : new Map()
   clone.removeAttribute('contenteditable')
   clone.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'))
   clone.querySelectorAll('.ProseMirror-selectednode').forEach(el => el.classList.remove('ProseMirror-selectednode'))
@@ -140,7 +150,7 @@ export async function createPrintHtml(editor: Editor, title: string, print?:Prin
   clone.querySelectorAll('.page-break-label').forEach(el => el.remove())
   clone.querySelectorAll('.find-match').forEach(el => el.classList.remove('find-match', 'current-find-match'))
   clone.querySelectorAll('.block-controls,.math-input,.toggle-arrow,.mermaid-zoom-controls,.diagram-resize-handles,.code-resize-handles').forEach(el => el.remove())
-  clone.querySelectorAll('.mermaid-block>pre').forEach(el=>el.remove())
+  clone.querySelectorAll('.mermaid-block>pre,.html-figure-block>pre').forEach(el=>el.remove())
   clone.querySelectorAll('.mermaid-editing').forEach(el=>el.classList.remove('mermaid-editing'))
   clone.querySelectorAll('details').forEach(el => el.open = true)
   if (clone.querySelector('.katex')) {
@@ -170,13 +180,30 @@ export async function createPrintHtml(editor: Editor, title: string, print?:Prin
   }))
   // Sanitize chart SVG separately: the normal document sanitizer deliberately
   // does not allow foreignObject, which would erase Mermaid's HTML labels.
-  const diagramsToRestore=[...clone.querySelectorAll('.mermaid-preview svg[data-yeran-diagram-svg],.mermaid-preview>svg')].map(svg=>{
-    const placeholder=document.createElement('span');placeholder.dataset.yeranDiagram=crypto.randomUUID()
-    const markup=sanitizeMermaidSvg(svg.outerHTML);svg.replaceWith(placeholder)
-    return {placeholder:placeholder.outerHTML,markup}
-  })
-  let markup = DOMPurify.sanitize(clone.outerHTML, { ADD_ATTR: ['contenteditable'] })
-  for(const diagram of diagramsToRestore)markup=markup.replace(diagram.placeholder,()=>diagram.markup)
+  const diagramMarkup = new Map<string,string>()
+  for (const svg of clone.querySelectorAll('.mermaid-preview svg[data-yeran-diagram-svg],.mermaid-preview>svg')) {
+    const placeholder=document.createElement('span'), id=randomId()
+    placeholder.dataset.yeranDiagram=id
+    diagramMarkup.set(id, sanitizeMermaidSvg(svg.outerHTML))
+    svg.replaceWith(placeholder)
+  }
+  const clean = DOMPurify.sanitize(clone.outerHTML, { ADD_ATTR: ['contenteditable'], RETURN_DOM_FRAGMENT: true })
+  const sanitized = clean.firstElementChild as HTMLElement
+  const restoreDiagrams = (html: string) => html.replace(/<span data-yeran-diagram="([^"]+)"><\/span>/g, (tag, id) => diagramMarkup.get(id) ?? tag)
+  if (slices.length > 1 && Math.abs(scale - 1) >= .001) {
+    // Fractional zoom changes the browser's layout rounding. Measure one
+    // unzoomed print copy so a spacer cannot remove text that prints on a boundary.
+    const host = document.createElement('div'), stylesheet = document.createElement('style')
+    host.className = 'pdf-content'
+    host.style.cssText = `position:absolute;left:-30000px;top:0;width:${pageWidth}px;visibility:hidden;pointer-events:none`
+    host.innerHTML = restoreDiagrams(sanitized.outerHTML)
+    stylesheet.textContent = PRINT_CONTENT_CSS
+    host.append(stylesheet)
+    document.body.append(host)
+    try { blockBounds = markPrintBlocks(host.firstElementChild as HTMLElement, sanitized) }
+    finally { host.remove() }
+  }
+  const contentForPage = printSliceContent(sanitized, blockBounds, restoreDiagrams)
   // Each PDF page is a vector clipping of the actual editor layout. No second text layout.
   const escape=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!))
   const field=(value:string,page:number)=>escape(value.slice(0,160).replace(/\{(title|page|pages|date)\}/g,(_all,key:string)=>({title:title.replace(/\.(md|markdown|txt|textpack|tetpack)$/i,''),page:String(page),pages:String(slices.length),date:new Date().toLocaleDateString('sv-SE')}[key]!)))
@@ -184,7 +211,7 @@ export async function createPrintHtml(editor: Editor, title: string, print?:Prin
     const width = slice.width || pageWidth, height = slice.width ? slice.height : pageHeight
     const direction = width > height ? 'landscape' : 'portrait'
     const style = slice.width ? ` style="width:${direction === 'landscape' ? '297mm' : '210mm'};height:${direction === 'landscape' ? '210mm' : '297mm'};page:yeran-${direction}"` : ''
-    const content=markup.replace(/(<h[1-6]\b[^>]*data-pdf-heading-index="(\d+)"[^>]*)(>)/g,(_all,tag:string,id:string)=>`${tag}${headingPages[+id]!==index?' aria-hidden="true" role="presentation"':''}>`)
+    const content=contentForPage(slice).replace(/(<h[1-6]\b[^>]*data-pdf-heading-index="(\d+)"[^>]*)(>)/g,(_all,tag:string,id:string)=>`${tag}${headingPages[+id]!==index?' aria-hidden="true" role="presentation"':''}>`)
     const margin=mm(print?.margin??20),furniture=print?`<header class="print-page-header" style="left:${margin}px;right:${margin}px;top:${Math.max(10,margin/2-7)}px"><span>${field(print.headerLeft,index+1)}</span><span>${field(print.headerRight,index+1)}</span></header><footer class="print-page-footer" style="left:${margin}px;right:${margin}px;bottom:${Math.max(10,margin/2-7)}px"><span>${field(print.footerLeft,index+1)}</span><span>${field(print.footerRight,index+1)}</span></footer>`:''
     return `<section class="pdf-sheet"${print?' data-print-furniture':''}${style}><div class="pdf-clip" style="width:${width}px;height:${Math.min(slice.height,height)}px;max-height:${height}px"><div class="pdf-content" style="left:-${slice.left || 0}px;top:-${slice.top}px">${content}</div></div>${furniture}</section>`
   }).join('')
@@ -196,12 +223,8 @@ export async function createPrintHtml(editor: Editor, title: string, print?:Prin
   .pdf-sheet:last-child{break-after:auto;page-break-after:auto}
   .pdf-clip{position:relative;width:${pageWidth}px;overflow:hidden;max-height:${pageHeight}px}
   .pdf-content{position:absolute;left:0;width:${pageWidth}px}
-  .pdf-content .paper-editor{margin:0!important;box-shadow:none!important;border-color:transparent!important;outline:0!important}
-  /* HTML parsing inserts tbody around the extension's direct tr children. */
-  .pdf-content .table-plus>tbody:not(.table-row-group){display:contents!important}
-  .pdf-content .table-plus>tbody:not(.table-row-group)>tr{display:grid!important}
-  .pdf-content .paper-editor:not(.mixed-page-doc) .table-plus>tbody:not(.table-row-group)>tr{min-width:100%}
-  .pdf-content .paper-editor p.is-editor-empty:first-child:before{display:none}
+  ${PRINT_CONTENT_CSS}
+  .pdf-spacer{display:block!important;padding:0!important;border:0!important;pointer-events:none}
   [data-print-furniture] .mixed-footer span,[data-print-furniture] .rm-page-header-content,[data-print-furniture] .rm-page-footer-content{visibility:hidden!important}
   .print-page-header,.print-page-footer{position:absolute;display:flex;justify-content:space-between;gap:20px;z-index:5;pointer-events:none;font:11px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;color:#7d8796;background:white}
   .print-page-header span,.print-page-footer span{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -10,6 +10,7 @@ import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { Fragment } from '@tiptap/pm/model'
 import { closeHistory } from '@tiptap/pm/history'
 import { openDiagramViewer } from './diagram-viewer'
+import { htmlFigureImage, isHtmlFigure } from './html-figure'
 import { createDiagramLayout } from './diagram-layout'
 import {createCodeLayout} from './code-layout'
 import {blockAlignAttribute,blockAlignment,blockAlignStyle} from './block-geometry'
@@ -102,10 +103,16 @@ export const YeranCodeBlock = CodeBlock.extend({
     return`${fence}${language}\n${size}${text}\n${fence}`
   },
   addInputRules(){return[textblockTypeInputRule({find:/^ {0,3}(`{3,}|~{3,})([A-Za-z0-9_+#.-]*)[ \t\n]$/,type:this.type,getAttributes:match=>({language:match[2]||null,fenceMarker:match[1]})})]},
-  addKeyboardShortcuts() { return { ...this.parent?.(), 'Mod-a':()=>{const {$from,$to}=this.editor.state.selection;if($from.parent.type!==this.type||!$from.sameParent($to))return false;return this.editor.commands.setTextSelection({from:$from.start(),to:$from.end()})},Tab: () => this.editor.isActive('codeBlock') && this.editor.commands.insertContent('  ') } },
+  addKeyboardShortcuts() { return { ...this.parent?.(), 'Mod-a':()=>{const {$from,$to}=this.editor.state.selection;if($from.parent.type!==this.type||!$from.sameParent($to))return false;return this.editor.commands.setTextSelection({from:$from.start(),to:$from.end()})},Tab: () => {
+    const view = this.editor.view
+    const { $from, $to } = view.state.selection
+    if (view.composing || $from.parent.type !== this.type || !$from.sameParent($to)) return false
+    view.dispatch(view.state.tr.insertText('  ').scrollIntoView())
+    return true
+  } } },
   addNodeView() {
     return ({ node, editor, getPos }) => {
-      let current = node,editing=String(node.attrs.language||'').toLowerCase()==='mermaid'&&(!node.textContent||editor.isFocused&&editor.state.selection.$from.parent===node),printing=false,token=0,timer:ReturnType<typeof setTimeout>|undefined,lastSource:string|undefined,scheduledSource:string|undefined
+      let current = node,editing=(isHtmlFigure(node.attrs.language)||String(node.attrs.language||'').toLowerCase()==='mermaid')&&(!node.textContent||editor.isFocused&&editor.state.selection.$from.parent===node),printing=false,token=0,timer:ReturnType<typeof setTimeout>|undefined,lastSource:string|undefined,scheduledSource:string|undefined
       const dom = document.createElement('div'); dom.className = 'code-block'
       const controls = document.createElement('div'); controls.className = 'block-controls code-controls'; controls.contentEditable = 'false'
       const language = document.createElement('select')
@@ -113,13 +120,14 @@ export const YeranCodeBlock = CodeBlock.extend({
       const copy = document.createElement('button'); copy.type = 'button'
       const edit = document.createElement('button'); edit.type='button'
       const expand=document.createElement('button');expand.type='button';let closeViewer:(()=>void)|undefined
+      let figureSource: string | undefined, figurePrinting = false
       let diagramView:ReturnType<typeof createDiagramLayout>|undefined
       let codeView:ReturnType<typeof createCodeLayout>|undefined
       const preview=document.createElement('div');preview.className='mermaid-preview';preview.contentEditable='false';preview.tabIndex=0
-      function labels() { language.setAttribute('aria-label', t('代码语言')); language.options[0]!.textContent=t('纯文本'); copy.textContent = t('复制代码'); copy.setAttribute('aria-label', t('复制代码'));edit.textContent=t(editing?'查看图表':'编辑图表');expand.textContent=t('放大图表');expand.setAttribute('aria-label',t('放大图表'));preview.setAttribute('aria-label',t('Mermaid 图表'));preview.title=t('点击编辑图表') }
+      function labels() { language.setAttribute('aria-label', t('代码语言')); language.options[0]!.textContent=t('纯文本'); copy.textContent = t('复制代码'); copy.setAttribute('aria-label', t('复制代码'));edit.textContent=t(editing?'查看图表':'编辑图表');expand.textContent=t('放大图表');expand.setAttribute('aria-label',t('放大图表'));preview.setAttribute('aria-label',t(isHtmlFigure(current.attrs.language)?'HTML 图表':'Mermaid 图表'));preview.title=t('点击编辑图表') }
       labels(); const unwatch = watch(locale, labels)
       function syncLanguage(value:string){if(value&&![...language.options].some(option=>option.value===value)){const extra=document.createElement('option');extra.value=value;extra.textContent=value;language.append(extra)}language.value=value}
-      syncLanguage(node.attrs.language || ''); language.addEventListener('change', () => { const pos = getPos(); if (typeof pos === 'number') {const tr=editor.state.tr.setNodeMarkup(pos,undefined,{...current.attrs,language:language.value});if(language.value==='mermaid'&&!editing)tr.setSelection(NodeSelection.create(tr.doc,pos));editor.view.dispatch(tr)} })
+      syncLanguage(node.attrs.language || ''); language.addEventListener('change', () => { const pos = getPos(); if (typeof pos === 'number') {const tr=editor.state.tr.setNodeMarkup(pos,undefined,{...current.attrs,language:language.value});if((language.value==='mermaid'||isHtmlFigure(language.value))&&!editing)tr.setSelection(NodeSelection.create(tr.doc,pos));editor.view.dispatch(tr)} })
       copy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(current.textContent); copy.textContent = t('已复制') } catch { copy.textContent = t('复制失败，请手动选择') } })
       const pre = document.createElement('pre'), code = document.createElement('code');pre.append(code);controls.append(language,edit,expand,copy);dom.append(controls,pre,preview)
       // Commit the native code selection before a following keyboard shortcut.
@@ -131,7 +139,8 @@ export const YeranCodeBlock = CodeBlock.extend({
       })
       const isDiagram=()=>String(current.attrs.language||'').toLowerCase()==='mermaid'
       function render() {
-        clearTimeout(timer);if(!isDiagram()||!dom.isConnected)return
+        if(!isDiagram()||!dom.isConnected)return
+        clearTimeout(timer)
         const source=current.textContent;if(source===lastSource)return;lastSource=source
         const version=++token;preview.setAttribute('aria-busy','true')
         trackDiagram((async()=>{
@@ -146,9 +155,38 @@ export const YeranCodeBlock = CodeBlock.extend({
           }finally{if(version===token)preview.removeAttribute('aria-busy')}
         })())
       }
+      function renderFigure() {
+        const source = current.textContent
+        try {
+          if (source.trim()) preview.replaceChildren(htmlFigureImage(source, printing))
+          else preview.textContent = t('输入 HTML 和 CSS 以生成图表')
+        } catch {
+          preview.textContent = t('无法预览，请检查 HTML 源码')
+        }
+        figureSource = source
+        figurePrinting = printing
+      }
       function sync(){
+        const figure = isHtmlFigure(current.attrs.language)
         const diagram=isDiagram();dom.dataset.blockAlign=blockAlignment(current.attrs.blockAlign)
-        dom.classList.toggle('mermaid-block',diagram);dom.classList.toggle('mermaid-editing',diagram&&editing&&!printing);pre.hidden=diagram&&(!editing||printing);preview.hidden=!diagram;edit.hidden=expand.hidden=!diagram;labels()
+        dom.classList.toggle('mermaid-block',diagram);dom.classList.toggle('mermaid-editing',diagram&&editing&&!printing);dom.classList.toggle('html-figure-block', figure)
+        pre.hidden=(diagram||figure)&&(!editing||printing);preview.hidden=!diagram&&!figure;edit.hidden=!diagram&&!figure;expand.hidden=!diagram;labels()
+        if (figure) {
+          token++; lastSource=undefined
+          diagramView?.destroy(); diagramView=undefined
+          codeView?.destroy(); codeView=undefined
+          preview.removeAttribute('aria-busy'); preview.classList.remove('mermaid-error')
+          const source = current.textContent
+          if (printing || !editing || figureSource === undefined) {
+            clearTimeout(timer); scheduledSource=undefined
+            if (source !== figureSource || printing !== figurePrinting) renderFigure()
+          } else if (source !== scheduledSource || printing !== figurePrinting) {
+            clearTimeout(timer); scheduledSource=source
+            timer=setTimeout(renderFigure,180)
+          }
+          return
+        }
+        if (figureSource !== undefined) { clearTimeout(timer); figureSource=scheduledSource=undefined; preview.replaceChildren() }
         if(diagram){
           codeView?.destroy();codeView=undefined;diagramView?.configure({editing:editing&&!printing,printing})
           const source=current.textContent;if(source!==lastSource&&source!==scheduledSource){scheduledSource=source;clearTimeout(timer);timer=setTimeout(render,180)}

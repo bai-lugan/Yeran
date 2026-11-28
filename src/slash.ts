@@ -1,3 +1,4 @@
+import { exampleHtmlFigure, HTML_FIGURE } from './html-figure'
 import { computed, ref } from 'vue'
 import type { Editor } from '@tiptap/core'
 import type { EditorView } from '@tiptap/pm/view'
@@ -13,6 +14,7 @@ export const BLOCKS = [
   { id: 'orderedList', label: '有序列表', description: '有顺序的步骤', keys: 'youxu liebiao ordered number list', icon: 'ordered' },
   { id: 'blockquote', label: '引用', description: '突出一段引文', keys: 'yinyong quote', icon: 'quote' },
   { id: 'codeBlock', label: '代码块', description: '等宽字体的代码段落', keys: 'daima code', icon: 'code' },
+  { id: 'htmlFigure', label: 'HTML 图表', description: '用 HTML 和 CSS 排版图表', keys: 'html figure chart slide tu biao', icon: 'code' },
   { id: 'mermaid', label: 'Mermaid 图表', description: '用代码绘制流程图与时序图', keys: 'mermaid chart diagram liuchengtu tuxing', icon: 'code' },
   { id: 'table', label: '表格', description: '插入 3 × 3 表格', keys: 'biaoge table', icon: 'table' },
   { id: 'image', label: '图片', description: '从本机选择图片', keys: 'tupian image photo', icon: 'image' },
@@ -66,6 +68,7 @@ export function useSlashMenu(getEditor: () => Editor | undefined, insertImage: (
     else if (item.id === 'orderedList') chain.toggleOrderedList().run()
     else if (item.id === 'blockquote') chain.toggleBlockquote().run()
     else if (item.id === 'codeBlock') chain.toggleCodeBlock().run()
+    else if (item.id === 'htmlFigure') chain.insertContent([{ type: 'codeBlock', attrs: { language: HTML_FIGURE }, content: [{ type: 'text', text: exampleHtmlFigure }] }, { type: 'paragraph' }]).run()
     else if (item.id === 'mermaid') chain.insertContent([{type:'codeBlock',attrs:{language:'mermaid'},content:[{type:'text',text:'flowchart LR\n  A[开始] --> B[完成]'}]},{type:'paragraph'}]).run()
     else if (item.id === 'table') chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
     else if (item.id === 'horizontalRule') chain.setHorizontalRule().run()

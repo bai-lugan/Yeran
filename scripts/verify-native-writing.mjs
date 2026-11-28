@@ -18,6 +18,6 @@ for(let attempt=0;attempt<120;attempt+=1){if(await stat(pdf).then(()=>true,()=>f
 assert.ok((await stat(pdf)).size>10000,'the exported PDF has real content')
 assert.equal(await page.locator('.paper-editor').innerText(),text)
 pass('desktop PDF snapshot removes all writing-mode effects and preserves source')
-await page.reload();await page.waitForSelector('.app-shell.focus-writing.typewriter-writing');assert.match(await page.locator('.paper-editor').innerText(),/NativeWritingLastToken/);await page.locator('.paper-editor').focus();await page.keyboard.press('F8');await page.keyboard.press('F9');assert.equal(await page.locator('.app-shell.focus-writing,.app-shell.typewriter-writing').count(),0);pass('desktop restart recovery retains modes and text; keyboard can disable both')
+await page.reload();await page.waitForSelector('.app-shell.focus-writing.typewriter-writing');assert.equal(await page.locator('.paper-editor').innerText().then(text=>text.includes('NativeWritingLastToken')),false);await page.locator('.paper-editor').focus();await page.keyboard.press('F8');await page.keyboard.press('F9');assert.equal(await page.locator('.app-shell.focus-writing,.app-shell.typewriter-writing').count(),0);pass('desktop restart retains the writing preferences; keyboard can disable both')
 await writeFile(path.join(out,'verification.json'),JSON.stringify({passed:results.length,results,pdf},null,2))
 }finally{await browser.close()}

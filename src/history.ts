@@ -1,3 +1,4 @@
+import { randomId } from './id'
 import { invoke } from '@tauri-apps/api/core'
 const native = '__TAURI_INTERNALS__' in window
 export interface HistoryEntry { id: string; key: string; created: string; reason: string; characters: number }
@@ -45,7 +46,7 @@ export async function recordHistory(key: string, content: string, reason: string
   const database = await db(), created = String(Date.now())
   return new Promise<void>((resolve, reject) => {
     const transaction = database.transaction('versions', 'readwrite'), store = transaction.objectStore('versions')
-    store.put({ id: crypto.randomUUID(), key: normalize(key), created, reason, characters: [...content].length, content })
+    store.put({ id: randomId(), key: normalize(key), created, reason, characters: [...content].length, content })
     let size = content.length * 2
     versions.forEach((version, i) => { size += version.content.length * 2; if (i >= 29 || i > 0 && size > 64 * 1024 * 1024) store.delete(version.id) })
     transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error); transaction.onabort = () => reject(transaction.error || new Error('历史记录写入失败'))

@@ -1,3 +1,4 @@
+import { randomId } from './id'
 import { invoke } from '@tauri-apps/api/core'
 import { open,save } from '@tauri-apps/plugin-dialog'
 import { browserHandles } from './file-handles'
@@ -26,7 +27,7 @@ export async function readBundleDocument(path:string,handleKey?:string,cache=tru
 export async function pickBundleFolder(){
   if(native){const path=await open({directory:true,multiple:false,title:'打开 TextBundle 文件夹'});return typeof path==='string'?[await readBundleDocument(path)]:[]}
   if(!('showDirectoryPicker' in window))throw new Error('此浏览器无法打开 TextBundle 文件夹，请改用 TextPack 文件或桌面版。')
-  try{const handle=await(window as any).showDirectoryPicker(),key=crypto.randomUUID();browserHandles.set(key,handle);return[await readBundleDocument(handle.name,key)]}catch(e){if((e as Error).name==='AbortError')return[];throw e}
+  try{const handle=await(window as any).showDirectoryPicker(),key=randomId();browserHandles.set(key,handle);return[await readBundleDocument(handle.name,key)]}catch(e){if((e as Error).name==='AbortError')return[];throw e}
 }
 export async function browserDirectoryStamp(handle:any){const rows:string[]=[];async function scan(dir:any,prefix:string){for await(const[name,entry]of dir.entries()){if(entry.kind==='directory')await scan(entry,prefix+name+'/');else{const file=await entry.getFile();rows.push(`${prefix}${name}:${file.size}:${file.lastModified}`)}}}await scan(handle,'');return rows.sort().join('|')}
 export async function saveBundleDocument(options:{content:string;path:string|null;modified:string|null;saveAs:boolean;handleKey?:string;format:Exclude<DocumentFormat,'markdown'>;resources:BundleResources;reserved:{paths:string[];handles:string[]};explicitTarget?:string;automatic?:boolean;canWrite?:()=>boolean}){
@@ -42,21 +43,21 @@ export async function saveBundleDocument(options:{content:string;path:string|nul
   if(options.reserved.paths.some(p=>p.replace(/\\/g,'/').toLowerCase()===target!.replace(/\\/g,'/').toLowerCase()))throw new Error('目标文件已在其他标签页打开。')
   for(const key of options.reserved.handles){const other=browserHandles.get(key);if(handle&&other&&(handle===other||other.isSameEntry&&await other.isSameEntry(handle)))throw new Error('目标文件已在其他标签页打开。')}
   const {data,rewrites}=await createBundleDocument(options.resources)
-  if(options.saveAs||target!==options.path)data.key=crypto.randomUUID()
+  if(options.saveAs||target!==options.path)data.key=randomId()
   let expected:string|null=null
-  if(native){const status=await invoke<{modified:string|null;missing:boolean}>('document_status',{path:target});if(!status.missing){expected=status.modified;if(target===options.path&&options.modified!==expected)throw new Error('文件已被其他应用修改。');const previous=await readBundleDocument(target,undefined,false);await recordHistory(target,previous.content,'保存前版本')}}
+  if(native){const status=await invoke<{modified:string|null;missing:boolean}>('document_status',{path:target});if(!status.missing){expected=status.modified;if(target===options.path&&options.modified!==expected)throw new Error('文件已被其他应用修改。');if(target!==options.path&&options.format==='textbundle')throw new Error('请选择新目录，或打开原 TextBundle 后保存。');const previous=await readBundleDocument(target,undefined,false);await recordHistory(target,previous.content,'保存前版本')}}
   else if(handle){if(options.format==='textbundle'){expected=await browserDirectoryStamp(handle);if(options.modified&&expected!==options.modified)throw new Error('TextBundle 已被其他应用修改。');if(options.resources.bundleKey)await recordHistory(target,(await getBundle(options.resources.bundleKey)).content,'保存前版本')}
     else{const file=await handle.getFile();expected=String(file.lastModified);if(!options.saveAs&&options.modified&&expected!==options.modified)throw new Error('文件已被其他应用修改。');if(file.size)await recordHistory(target,unpackTextPack(new Uint8Array(await file.arrayBuffer())).content,'保存前版本')}}
   let modified=''
   if(!canWrite())return null
   await storeBundle(data)
   if(!canWrite())return null
-  if(native){const result=options.format==='textbundle'?await invoke<{modified:string}>('write_textbundle',{path:target,files:Object.entries(data.files).map(([name,bytes])=>({name,data:Array.from(bytes)})),expectedModified:expected,failIfMissing:options.automatic||false}):await invoke<{modified:string}>('write_binary_document',{path:target,data:Array.from(packBundle(data)),expectedModified:expected});modified=result.modified}
+  if(native){const result=options.format==='textbundle'?await invoke<{modified:string}>('write_textbundle',{path:target,files:Object.entries(data.files).map(([name,bytes])=>({name,data:Array.from(bytes)})),expectedModified:expected,failIfMissing:options.automatic||false}):await invoke<{modified:string}>('write_binary_document',{path:target,data:Array.from(packBundle(data)),expectedModified:expected,failIfMissing:options.automatic||false});modified=result.modified}
   else if(handle){if(options.format==='textbundle'){for(const[path,bytes]of Object.entries(data.files)){let dir=handle;const parts=path.split('/');for(const part of parts.slice(0,-1))dir=await dir.getDirectoryHandle(part,{create:true});const file=await dir.getFileHandle(parts.at(-1),{create:true}),stream=await file.createWritable();await stream.write(bytes);await stream.close()}modified=await browserDirectoryStamp(handle)}
     else{const stream=await handle.createWritable();if(!canWrite()){await stream.abort();return null}await stream.write(packBundle(data));if(!canWrite()){await stream.abort();return null}await stream.close();modified=String((await handle.getFile()).lastModified)}}
   else{const bytes=packBundle(data),url=URL.createObjectURL(new Blob([bytes.slice().buffer],{type:'application/zip'})),a=document.createElement('a');a.href=url;a.download=target;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
   let historyWarning:string|undefined
   try{await recordHistory(target,data.content,'已保存')}catch(e){historyWarning=String(e)}
-  const key=handle?(options.handleKey||crypto.randomUUID()):undefined;if(handle&&key)browserHandles.set(key,handle)
+  const key=handle?(options.handleKey||randomId()):undefined;if(handle&&key)browserHandles.set(key,handle)
   return{path:target,modified,handleKey:key,historyWarning,format:options.format,bundleKey:data.key,writtenContent:data.content,rewrites}
 }

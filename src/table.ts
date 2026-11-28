@@ -2,8 +2,8 @@ import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table
 import { CellSelection, TableMap } from '@tiptap/pm/tables'
 import { Plugin, PluginKey, NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { closeHistory } from '@tiptap/pm/history'
-import { Fragment, Slice, DOMSerializer, type Schema, type Node as PMNode } from '@tiptap/pm/model'
-import type { Editor } from '@tiptap/core'
+import { Fragment, DOMSerializer, type Schema, type Node as PMNode } from '@tiptap/pm/model'
+import type { Editor, JSONContent } from '@tiptap/core'
 import type { NodeView, ViewMutationRecord } from '@tiptap/pm/view'
 import { t, locale } from './i18n'
 import { watch } from 'vue'
@@ -12,6 +12,7 @@ import {blockAlignAttribute,blockAlignStyle} from './block-geometry'
 import {applyTableSize,tableWidthAttribute,tableScaleAttribute} from './table-sizing'
 import {BlockSelection} from './block-selection'
 import {blockFragments,blockViewport} from './block-fragments'
+import {tableClipboardText} from './table-clipboard'
 
 const TABLE_GRIP_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="4" r="1.2"/><circle cx="11" cy="4" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12" r="1.2"/><circle cx="11" cy="12" r="1.2"/></svg>'
 
@@ -139,6 +140,17 @@ function styledTableHTML(json:any,schema:Schema){
  if(blockAlignStyle(json.attrs?.blockAlign)){element.style.marginLeft='auto';element.style.marginRight=json.attrs.blockAlign==='center'?'auto':'0px'}
  return element.outerHTML
 }
+function requiresTableHTML(node: JSONContent) {
+  const attrs = node.attrs
+  if (attrs?.repeatHeader != null || attrs?.tableWidth || blockAlignStyle(attrs?.blockAlign) || attrs?.headerColumn) return true
+  // GFM requires a header and cannot represent merged cells. Keep the
+  // original shape of imported spreadsheets and Word tables on reopen.
+  if (node.content?.[0]?.content?.some(cell => cell.type !== 'tableHeader')) return true
+  return node.content?.some((row, index) => row.content?.some(cell =>
+    colorValue(cell.attrs?.background) || Number(cell.attrs?.rowspan) > 1 || Number(cell.attrs?.colspan) > 1 ||
+    (index > 0 && cell.type === 'tableHeader') || cell.content?.some(block => block.type !== 'paragraph'),
+  )) ?? false
+}
 export function moveTableColumn(editor: Editor, tablePos: number, from: number, insertAt: number) {
   const table = editor.state.doc.nodeAt(tablePos)
   if (!table || table.type.name !== 'table' || hasMergedCells(table)) return false
@@ -228,6 +240,35 @@ export function restoreTableWidths(editor: Editor, widths?: string[]) {
 
 // The table keeps standard ProseMirror rows and editing plugins. Grid rows allow
 // the pagination floats to move complete rows to the next sheet.
+type TableViewport = NonNullable<ReturnType<typeof blockViewport>>
+type TableScrollCallback = (viewport: TableViewport) => void
+const tableScrollListeners = new WeakMap<Editor, { callbacks: Set<TableScrollCallback>; dispose: () => void }>()
+
+function watchTableScroll(editor: Editor, callback: TableScrollCallback) {
+  let listener = tableScrollListeners.get(editor)
+  if (!listener) {
+    const callbacks = new Set<TableScrollCallback>()
+    let frame = 0
+    const scroll = (event: Event) => {
+      if (frame || editor.isDestroyed || !(event.target as HTMLElement)?.contains?.(editor.view.dom)) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        const viewport = blockViewport(editor)
+        if (viewport) for (const update of callbacks) update(viewport)
+      })
+    }
+    document.addEventListener('scroll', scroll, {capture:true, passive:true})
+    listener = { callbacks, dispose() { cancelAnimationFrame(frame); document.removeEventListener('scroll', scroll, true) } }
+    tableScrollListeners.set(editor, listener)
+  }
+  const { callbacks, dispose } = listener
+  callbacks.add(callback)
+  return () => {
+    callbacks.delete(callback)
+    if (!callbacks.size) { dispose(); tableScrollListeners.delete(editor) }
+  }
+}
+
 class PagedTableView implements NodeView {
   dom = document.createElement('div')
   contentDOM = document.createElement('table')
@@ -258,10 +299,10 @@ class PagedTableView implements NodeView {
   private dropLine = document.createElement('div')
   private columnDropLine = document.createElement('div')
   private unwatch: () => void
-  private scrolled=(event:Event)=>{
-    if(!(event.target as HTMLElement)?.contains?.(this.dom))return
-    if(!this.rowDrag&&!this.columnDrag)this.hideControls()
-    this.scheduleRows(false)
+  private unwatchScroll: () => void
+  private scrolled=(viewport:TableViewport)=>{
+    if (!this.rowDrag && !this.columnDrag && this.dom.classList.contains('table-controls-visible')) this.hideControls()
+    this.positionControls(viewport)
   }
   private transaction=({transaction}:{transaction:import('@tiptap/pm/state').Transaction})=>{if(transaction.getMeta('yeranLayout'))this.scheduleRows()}
   constructor(private node: PMNode, private editor: Editor, private getPos: () => number | undefined) {
@@ -321,7 +362,7 @@ class PagedTableView implements NodeView {
     this.columnDropLine.className = 'table-column-drop-line'; this.columnDropLine.hidden = true
     this.controls.append(tableHandle, rowHandle, columnHandle, this.addRow, this.addColumn, this.dropLine, this.columnDropLine)
     this.observer = new ResizeObserver(() => this.scheduleRows()); this.observer.observe(this.dom)
-    document.addEventListener('scroll',this.scrolled,true)
+    this.unwatchScroll = watchTableScroll(editor, this.scrolled)
     editor.on('transaction',this.transaction)
     this.update(node)
   }
@@ -357,23 +398,31 @@ class PagedTableView implements NodeView {
   }
   private scheduleRows(layout = true) {
     this.layoutPending ||= layout
-    cancelAnimationFrame(this.rowFrame)
+    if (this.rowFrame) return
     this.rowFrame = requestAnimationFrame(() => {
+      this.rowFrame = 0
+      if (!this.dom.isConnected) return
       if(this.layoutPending){this.layoutPending=false;applyTableSize(this.dom,this.node.attrs,this.editor)}
-      const rows = [...this.contentDOM.querySelectorAll<HTMLElement>(':scope > tr')]
-      if (this.hoveredRow >= rows.length) this.hideRowHandle()
-      const rect = this.controls.getBoundingClientRect(), scale = rect.width / this.controls.offsetWidth || 1
-      const first = rows[0]?.getBoundingClientRect()
-      if(first) {
-        this.positionTableHandle(rows,rect,scale)
-        let left = 0
-        this.handles.forEach((handle,i)=>{ left += this.widths[i]!; handle.style.left = `${(first.left - rect.left + first.width * left / 100) / scale}px`; handle.style.top = `${(first.top - rect.top) / scale}px`; handle.style.height = `${first.height / scale}px` })
-        // Single shared grips follow whichever row and column the pointer is over.
-        this.positionColumnHandle(this.cells_(rows[0]), rect, scale)
-        this.positionRowHandle(rows, rect, scale)
-        this.positionAddButtons(rows,rect,scale)
-      }else this.tableHandle.hidden=true
+      this.positionControls(blockViewport(this.editor))
     })
+  }
+  private positionControls(viewport: TableViewport | null) {
+    const bounds = this.dom.getBoundingClientRect()
+    if (viewport && bounds.height && (bounds.bottom <= viewport.top || bounds.top >= viewport.bottom)) {
+      this.tableHandle.hidden = true
+      return
+    }
+    const rows = this.rows_()
+    if (this.hoveredRow >= rows.length) this.hideRowHandle()
+    const first = rows[0]?.getBoundingClientRect()
+    if (!first) { this.tableHandle.hidden = true; return }
+    const rect = this.controls.getBoundingClientRect(), scale = rect.width / this.controls.offsetWidth || 1
+    this.positionTableHandle(rows,rect,scale,viewport)
+    let left = 0
+    this.handles.forEach((handle,i)=>{ left += this.widths[i]!; handle.style.left = `${(first.left - rect.left + first.width * left / 100) / scale}px`; handle.style.top = `${(first.top - rect.top) / scale}px`; handle.style.height = `${first.height / scale}px` })
+    this.positionColumnHandle(this.cells_(rows[0]), rect, scale)
+    this.positionRowHandle(rows, rect, scale)
+    this.positionAddButtons(rows,rect,scale)
   }
   // Pointer-driven row drag, for the same reason as columns: preventing mousedown
   // suppresses HTML5 drag, and selecting the row would re-render the drag source.
@@ -507,11 +556,11 @@ class PagedTableView implements NodeView {
   private rows_() { return [...this.contentDOM.querySelectorAll<HTMLElement>(':scope > tr')] }
   // Repeated print headers are decoration widgets, never document cells.
   private cells_(row?:HTMLElement){return row?[...row.querySelectorAll<HTMLElement>(':scope > :is(th,td):not(.repeat-header-widget)')]:[]}
-  private positionTableHandle(rows:HTMLElement[],rect:DOMRect,scale:number){
-    const viewport=blockViewport(this.editor),height=24*scale
+  private positionTableHandle(rows:HTMLElement[],rect:DOMRect,scale:number,viewport=blockViewport(this.editor)){
+    const height=24*scale
     // Never fall back to an offscreen row: clamping such a row to the viewport
     // stacks every earlier table's selector over the text currently being read.
-    const fragments=blockFragments(this.editor,this.dom).filter(part=>{
+    const fragments=blockFragments(this.editor,this.dom,viewport??undefined).filter(part=>{
       if(!part.width||!part.height)return false
       const top=Math.max(part.top,(viewport?.top||0)+4)
       return !viewport||part.right>viewport.left&&part.left<viewport.right&&top+height<=Math.min(part.bottom,viewport.bottom)
@@ -542,7 +591,7 @@ class PagedTableView implements NodeView {
     this.showControls()
     const target=event.target as HTMLElement, cell=target.closest<HTMLElement>('td,th')
     if(cell&&this.contentDOM.contains(cell)){
-      if(cell===this.hoveredCell&&!this.rowHandle?.hidden&&!this.columnHandle?.hidden){this.scheduleRows();return}
+      if(cell===this.hoveredCell&&!this.rowHandle?.hidden&&!this.columnHandle?.hidden)return
       const rows=this.rows_(), row=cell.closest('tr')!, index=rows.indexOf(row)
       if(index<0)return
       if(cell.classList.contains('repeat-header-widget'))return
@@ -767,7 +816,7 @@ class PagedTableView implements NodeView {
     if (mutation.type === 'selection') return false
     return !this.contentDOM.contains(mutation.target)
   }
-  destroy() { this.editor.off('transaction',this.transaction);document.removeEventListener('scroll',this.scrolled,true);clearTimeout(this.hideTimer);this.cancelDrag?.(); this.clearGhost(); this.observer.disconnect(); this.unwatch(); cancelAnimationFrame(this.rowFrame) }
+  destroy() { this.editor.off('transaction',this.transaction);this.unwatchScroll();clearTimeout(this.hideTimer);this.cancelDrag?.(); this.clearGhost(); this.observer.disconnect(); this.unwatch(); cancelAnimationFrame(this.rowFrame) }
 }
 
 function cellView(tag: 'td' | 'th', node: PMNode): NodeView {
@@ -780,28 +829,10 @@ function cellView(tag: 'td' | 'th', node: PMNode): NodeView {
   return { dom, contentDOM: dom, update(next) { if (next.type !== node.type) return false; node = next; apply(node); return true }, ignoreMutation: mutation => mutation.type === 'attributes' && mutation.target === dom }
 }
 
-export function parseTsv(text: string): string[][] | null {
-  if (!text.includes('\t')) return null
-  const rows: string[][] = [[]]; let value = '', quoted = false
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i]
-    if (char === '"' && (quoted || value === '')) { if (quoted && text[i + 1] === '"') { value += '"'; i++ } else quoted = !quoted }
-    else if (!quoted && (char === '\t' || char === '\n' || char === '\r')) {
-      rows[rows.length - 1].push(value); value = ''
-      if (char !== '\t') { if (char === '\r' && text[i + 1] === '\n') i++; rows.push([]) }
-    } else value += char
-  }
-  rows[rows.length - 1].push(value)
-  if (rows.length > 1 && rows.at(-1)?.length === 1 && rows.at(-1)?.[0] === '') rows.pop()
-  const columns = Math.max(...rows.map(row => row.length))
-  if (columns < 2 || rows.length * columns > 10000) return null
-  return rows.map(row => Array.from({ length: columns }, (_, i) => row[i] || ''))
-}
-
 export function createPagedTable(){let tableSchema:Schema
 return Table.extend({
   onBeforeCreate(){tableSchema=this.editor.schema},
-  renderMarkdown(node,helpers,context){const styled=node.attrs?.repeatHeader!==null&&node.attrs?.repeatHeader!==undefined||!!node.attrs?.tableWidth||!!blockAlignStyle(node.attrs?.blockAlign)||!!node.attrs?.headerColumn||node.content?.some((row:any,index:number)=>row.content?.some((cell:any)=>colorValue(cell.attrs?.background)||index>0&&cell.type==='tableHeader'));return styled?styledTableHTML(node,tableSchema):this.parent?.(node,helpers,context)||''},
+  renderMarkdown(node,helpers,context){return requiresTableHTML(node)?styledTableHTML(node,tableSchema):this.parent?.(node,helpers,context)||''},
   addAttributes() { return { ...this.parent?.(),tableWidth:tableWidthAttribute,tableScale:tableScaleAttribute,blockAlign:blockAlignAttribute,repeatHeader:{default:null,parseHTML:el=>el.hasAttribute('data-repeat-header')?el.getAttribute('data-repeat-header')==='true':null,renderHTML:a=>a.repeatHeader===null?{}:{'data-repeat-header':String(a.repeatHeader)}},headerColumn:{default:false,parseHTML:el=>el.getAttribute('data-header-column')==='true',renderHTML:attrs=>attrs.headerColumn?{'data-header-column':'true'}:{}}, columnSize: { default: '', parseHTML: element => element.getAttribute('data-column-size') || '', renderHTML: attrs => ({ 'data-column-size': attrs.columnSize }) } } },
   addNodeView() { return ({ node, editor, getPos }) => new PagedTableView(node, editor, getPos) },
   addKeyboardShortcuts() {
@@ -814,26 +845,13 @@ return Table.extend({
     }
   },
   addProseMirrorPlugins() {
-    const editor = this.editor
     return [new Plugin({key:new PluginKey('yeranHeaderColumn'),appendTransaction(transactions,_old,state){
       if(!transactions.some(tr=>tr.docChanged))return null
       const tr=state.tr;state.doc.descendants((table,pos)=>{if(table.type.name!=='table')return; if(!table.attrs.headerColumn||hasMergedCells(table))return false
       let rowPos=pos+1;table.forEach((row,_offset,index)=>{const fullHeader=index===0&&Array.from({length:row.childCount},(_,i)=>row.child(i).type.name==='tableHeader').every(Boolean);let cellPos=rowPos+1;row.forEach((cell,_offset,column)=>{const type=fullHeader||column===0?state.schema.nodes.tableHeader!:state.schema.nodes.tableCell!;if(cell.type!==type)tr.setNodeMarkup(cellPos,type,cell.attrs);cellPos+=cell.nodeSize});rowPos+=row.nodeSize});return false});return tr.docChanged?tr:null
     }}),new Plugin({ key: tableSelectionKey, state: { init: () => null, apply(tr, previous) { return tr.getMeta(tableSelectionKey) || (tr.selectionSet || tr.docChanged ? null : previous) } } }), new Plugin({
-      key: new PluginKey('yeranTablePaste'),
-      props: {
-        clipboardTextParser(text) {
-          if (editor.isActive('codeBlock')) return null as any
-          const rows = parseTsv(text)
-          if (!rows) return null as any
-          const schema = editor.schema
-          const table = schema.nodes.table!.create(null, rows.map((row, index) => schema.nodes.tableRow!.create(null, row.map(text => {
-            const content = text ? text.split('\n').flatMap((line, i) => [...(i ? [schema.nodes.hardBreak!.create()] : []), ...(line ? [schema.text(line)] : [])]) : []
-            return schema.nodes[index === 0 && !editor.isActive('table') ? 'tableHeader' : 'tableCell']!.create(null, schema.nodes.paragraph!.create(null, content))
-          }))))
-          return new Slice(Fragment.from(table), 1, 1)
-        },
-      },
+      key: new PluginKey('yeranTableClipboard'),
+      props: { clipboardTextSerializer: slice => tableClipboardText(slice) ?? '' },
     }), ...(this.parent?.() || [])]
   },
 }).configure({ resizable: false, allowTableNodeSelection: true })

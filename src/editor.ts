@@ -4,6 +4,7 @@ import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
 import Placeholder from '@tiptap/extension-placeholder'
 import { Markdown } from '@tiptap/markdown'
+import { createMarkdownParser } from './markdown-parser'
 import { createPagedTable, PagedTableRow, PagedTableCell, PagedTableHeader } from './table'
 import { mm, PAGE_GAP, pageSize, type Layout } from './document'
 import { ManualPageBreak, PaginationFeatures, CaretSafePagination } from './pagination'
@@ -24,6 +25,7 @@ import {BlockSelections} from './block-selection'
 import {BlockBoundary} from './block-boundary'
 import {CodeFences} from './code-fences'
 import {TableInput} from './table-input'
+import { PastePositioning } from './paste-position'
 
 export const LocalImage = Image.extend({
   addAttributes() { return { ...this.parent?.(),blockAlign:blockAlignAttribute, originalSrc: { default: null, rendered: false },width:{default:null,parseHTML:element=>element.getAttribute('width')||element.style.width||null},height:{default:null,parseHTML:element=>element.getAttribute('height')||element.style.height||null} } },
@@ -45,10 +47,11 @@ const PaginationLayoutSync = Extension.create({
       view(view) {
         let frame = 0, previous = ''
         const observer = new ResizeObserver(() => {
+          if (!view.dom.isConnected) return
           const geometry = `${view.dom.offsetWidth}/${view.dom.offsetHeight}`
           if (geometry === previous) return
           previous = geometry; cancelAnimationFrame(frame)
-          frame = requestAnimationFrame(() => view.dispatch(view.state.tr.setMeta('addToHistory', false).setMeta('yeranLayout', true)))
+          frame = requestAnimationFrame(() => { if (view.dom.isConnected) view.dispatch(view.state.tr.setMeta('addToHistory', false).setMeta('yeranLayout', true)) })
         })
         observer.observe(view.dom)
         return { destroy() { observer.disconnect(); cancelAnimationFrame(frame) } }
@@ -59,10 +62,11 @@ const PaginationLayoutSync = Extension.create({
 
 export function extensions(layout: Layout) {
   return [
-    StarterKit.configure({ link: false, heading: false, paragraph: false, codeBlock: false }), CodeFences,TableInput,BlockBoundary,BlockSelections,YeranLink,PlainLine,PlainTextMode,
+    StarterKit.configure({ link: false, heading: false, paragraph: false, codeBlock: false }), PastePositioning, CodeFences,TableInput,BlockBoundary,BlockSelections,YeranLink,PlainLine,PlainTextMode,
     YeranParagraph, YeranHeading,
     YeranCodeBlock, CodeHighlighting, MathBlock, ToggleBlock, ToggleSummary, ToggleContent, ColorHighlight, TextColor, TextAlign.configure({ types: ['paragraph','heading'] }), TaskList, TaskItem.configure({ nested: true }),
-    InlineMath, YeranSubscript, YeranSuperscript, FootnoteReference, FootnoteDefinition, TableOfContents, Callout, DocumentLinks, WritingModes, AutoPair, Markdown,
+    InlineMath, YeranSubscript, YeranSuperscript, FootnoteReference, FootnoteDefinition, TableOfContents, Callout, DocumentLinks, WritingModes, AutoPair,
+    Markdown.configure({ marked: createMarkdownParser() }),
     LocalImage.configure({ allowBase64: true }),
     Placeholder.configure({ placeholder: ({node})=>node.type.name==='plainLine'?'开始输入文本…':'输入 / 插入内容，或直接开始写作…' }),
     createPagedTable(), PagedTableRow, PagedTableCell, PagedTableHeader, PaginationLayoutSync, ManualPageBreak, SearchHighlight,
